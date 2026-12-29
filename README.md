@@ -9,21 +9,24 @@ The separately delivered signed debug APK supports Android 8.0+ on ARM64 and x86
 1. Install and start Shizuku 13+ from its official distribution (wireless debugging, ADB, or root).
 2. In Rift, tap the access-mode button (Local), choose Shizuku, and grant permission in the system dialog.
 3. Under Locations, choose Android/data or Android/obb. Actual access is governed by the OS, Shizuku startup identity, SELinux and OEM policy; the app cannot guarantee access on every device.
-4. Return to Local from the access-mode button for ordinary file operations and archives.
+4. Archives can be browsed and tested through Shizuku using a read-only descriptor staged in the unprivileged app. Creation/extraction to restricted storage uses a temporary shared-storage staging directory and also needs all-files access.
 
-Shizuku is a bound UserService, not a simulated toggle. It calls the same Rust JNI engine from the authorized shell/root process. It uses typed requests, verifies the owning application UID, restricts privileged paths to shared storage, never invokes arbitrary shell commands, and reports connection loss. For security, archive parsing is deliberately kept in the local application process. Copy an archive to a normal folder with Shizuku before decoding, then use Shizuku to copy extracted files into restricted folders as needed.
+Shizuku is a bound UserService, not a simulated toggle. It calls the same Rust JNI engine from the authorized shell/root process. It uses typed requests, verifies the owning application UID, restricts privileged paths to shared storage, never invokes arbitrary shell commands, and reports connection loss. For security, archive parsing is deliberately kept in the local application process. Shizuku provides authorized read-only descriptors and filesystem copies/moves; the normal app identity handles codecs. Direct editing of restricted archives is deliberately disabled.
 
 ## Features
-- Folder and file browsing, internal/removable locations, go-to-path, hidden files, folder search, sorting, saved locations, multi-select.
+- AOSP-inspired navigation drawer, clickable breadcrumbs, recycled native list/grid, go-to-path, internal/removable locations, hidden files, recursive and folder search, file-type categories, sorting, bookmarks and multi-select.
+- Highest available refresh rate at the active resolution requested on launch/focus/resume; Android or the display driver can override it. API 35+ also requests the rate on the file list/grid. Actual and requested refresh are visible in About.
 - Create folder/empty file, rename, copy, move, delete with confirmation, properties, open/share with read-only Android URI.
 - Create and read ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ. Decode RAR, standalone GZ/BZ2/XZ, ZIP-based APK/JAR. RAR is reading/extraction/testing only. ZIP and 7z password protection; reader supports password entry for encrypted RAR. 7z uses default LZMA2 settings.
-- List archive members, extract to a new folder, test integrity. Extraction rejects traversal and unsafe member types, uses staging, no overwrite by default, and limits total decoded size to 16 GiB and 50,000 entries. RAR decoding streams through a bounded callback rather than allocating the entire member.
+- Browse archive members as virtual directories; open/share individual files, extract selected members or the entire archive, and test integrity. ZIP/7z add, rename and delete rebuild and test a replacement before saving an original backup. Raw .001 volume splitting/joining and bounded UTF-8 text editing with backup. Extraction rejects traversal and unsafe member types, uses staging, no overwrite by default, and limits total decoded size to 16 GiB and 50,000 entries. RAR decoding streams through a bounded callback rather than allocating the entire member.
 - Day/night Android theme. No network permission, account or ads.
 
 ## Project layout
 - `app/src/main/java/dev/rift/archive/`: Kotlin UI, Shizuku connection, AIDL implementation, read-only sharing provider.
 - `app/src/main/aidl/`: typed Binder interface.
-- `native/src/lib.rs`: file operations, recursive tree handling, archive formats, JNI entrypoints and response protocol.
+- `native/src/lib.rs`: file operations, typed paginated listing, archive readers/writers and JNI.
+- `native/src/advanced.rs`: category scan, virtual archive directories, member changes, split/join and text editing.
+- `benchmarks/`: reproducible host Rust-vs-Java directory listing benchmark.
 - `native/tests/engine.rs`: integration tests.
 - `native/vendor/`: minimal upstream patches for 7z anti-item writer bug and streaming RAR decoder wrapper, with original licenses.
 - `app/src/main/assets/licenses/`: dependency notices.
@@ -45,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.1.0.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.2.0.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -56,4 +59,4 @@ cargo test --locked --manifest-path native/Cargo.toml
 Optional env vars `RIFT_RAR_FIXTURE` and `RIFT_APK_FIXTURE` point to an existing RAR and APK for fixture tests. The initial build ran both optional tests, encrypted/unencrypted ZIP and 7z round trips, all TAR variants, filesystem operations, collision/traversal protection and privilege scope tests.
 
 ## Known limitations
-First build, not a drop-in replacement. No in-place archive editing, selected-member extraction, split creation, EGG, APK installation, USB SAF tree browsing, or resumable/background tasks yet. General file opening uses external Android apps, not built-in editors/viewers. Shizuku works only when started and granted; OEM restrictions can still prevent access. Files deleted are not sent to a trash bin. Multi-item operations can partially complete before a later error. Long operations show blocking progress; no progress percentage/cancel action. Keep backups and test with non-important files. This is a debug build, not production hardened, and is not audited against adversarial concurrent filesystem changes under elevated permissions.
+Preview build, not full ZArchiver parity. Archive editing supports ZIP and 7z by rebuilding rather than modifying compressed streams; backup space is required and archive metadata/compression settings may change. RAR and APK/JAR are read-only as archives. Raw split volumes are not native multi-disk ZIP/RAR or multipart 7z; joining validates contiguous present parts but cannot detect an absent final part without an external manifest. No EGG, APK bundle installer, USB/SAF tree browsing or resumable/background jobs yet. General media viewing uses Android apps; text editing is limited to 256 KiB UTF-8. Shizuku requires authorization and OEM access may vary; edits to privileged archives must be made on a local copy. Deleted files are not sent to a trash bin. Batch operations can partially complete. Long operations do not have cancellation or detailed progress. Recursive search stops at 50,000 visited entries. Test on disposable files; no real-device Shizuku or frame pacing measurements have been completed. Not audited against adversarial concurrent filesystem changes under elevated permissions.

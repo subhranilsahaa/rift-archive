@@ -19,9 +19,9 @@ class PrivilegedFileService(context: Context) : IFileService.Stub() {
     override fun execute(request: String): String {
         authorize()
         // Never allow parsing an untrusted archive under shell/root. Use local mode
-        // or copy the archive to an accessible shared folder first.
+        // or stage a read-only file descriptor in the ordinary app process.
         if (JSONObject(request).optString("op").startsWith("archive_"))
-            return """{"ok":false,"error":"Archive processing uses local mode. Copy this archive to an accessible folder and switch to Local."}"""
+            return """{"ok":false,"error":"Archive processing must run in the unprivileged app process."}"""
         return NativeCore.execute(request, true)
     }
     override fun openFile(path: String): ParcelFileDescriptor {

@@ -1,0 +1,158 @@
+//! Virtual archive directories and bounded, transactional file operations.
+use super::*;
+use std::collections::BTreeMap;
+
+pub(super) fn sorted(rows:Vec<Value>,v:&Value)->Value {
+    // Precompute normalized sort keys once per entry, not per comparison.
+    let mut rows:Vec<_>=rows.into_iter().map(|row|{
+        let key=row["name"].as_str().unwrap_or("").to_lowercase();
+        let directory=row["directory"].as_bool().unwrap_or(false);
+        let size=row["size"].as_u64().unwrap_or(0);
+        let date=row["modified"].as_u64().unwrap_or(0);
+        (directory,key,size,date,row)
+    }).collect();
+    let order=optional(v,"sort");
+    rows.sort_unstable_by(|a,b|b.0.cmp(&a.0)
+        .then_with(||match order{"size"=>b.2.cmp(&a.2),"date"=>b.3.cmp(&a.3),_=>std::cmp::Ordering::Equal})
+        .then_with(||a.1.cmp(&b.1)).then_with(||a.4["path"].as_str().cmp(&b.4["path"].as_str())));
+    page(rows.into_iter().map(|r|r.4).collect(),v)
+}
+pub(super) fn member_selection(v:&Value)->Result<Vec<PathBuf>>{
+    let Some(a)=v.get("members") else{return Ok(Vec::new())};
+    let a=a.as_array().ok_or_else(||invalid("Invalid member selection"))?;
+    if a.is_empty()||a.len()>500{return Err(invalid("Select between 1 and 500 archive members"));}
+    a.iter().map(|x|safe_member(x.as_str().ok_or_else(||invalid("Invalid member"))?)).collect()
+}
+pub(super) fn browse(v:&Value,elevated:bool)->Result<Value>{
+    let p=required_path(v,"path",elevated)?;
+    let prefix=if optional(v,"prefix").is_empty(){PathBuf::new()}else{safe_member(optional(v,"prefix"))?};
+    let mut rows=BTreeMap::<PathBuf,Value>::new();
+    let q=optional(v,"query").to_lowercase();
+    for m in archive_members(&p,optional(v,"password"))? {
+        let raw=string(&m,"name")?;
+        if raw=="."||raw=="./"{continue;}
+        let rel=safe_member(raw)?;
+        let Ok(rem)=rel.strip_prefix(&prefix) else{continue};
+        let mut parts=rem.components();
+        let Some(first)=parts.next() else{continue};
+        let name=first.as_os_str().to_string_lossy();
+        if !name.to_lowercase().contains(&q){continue;}
+        let virtual_path=prefix.join(first.as_os_str());
+        let nested=parts.next().is_some();
+        let directory=nested||m["directory"].as_bool().unwrap_or(false);
+        let row=json!({"name":name,"path":virtual_path,"directory":directory,"size":if directory{0}else{m["size"].as_u64().unwrap_or(0)},"encrypted":m["encrypted"],"modified":0});
+        if let Some(existing)=rows.get(&virtual_path){if existing["directory"]!=directory{return Err(invalid("Conflicting archive paths"));}}
+        rows.insert(virtual_path,row);
+    }
+    Ok(sorted(rows.into_values().collect(),v))
+}
+pub(super) fn search_tree(v:&Value,elevated:bool)->Result<Value>{
+    let base=required_path(v,"path",elevated)?;
+    let query=optional(v,"query").to_lowercase();
+    let cat=optional(v,"category");
+    let hidden=v["hidden"].as_bool().unwrap_or(false);
+    let mut stack=vec![(base,0usize)];
+    let mut rows=Vec::new();let mut visited=0;let mut truncated=false;
+    'scan: while let Some((dir,depth))=stack.pop(){
+        if depth>=100{truncated=true;continue;}
+        let Ok(entries)=fs::read_dir(dir) else{continue};
+        for e in entries.flatten(){
+            visited+=1;if visited>MAX_ENTRIES{truncated=true;break 'scan;}
+            let p=e.path();let name=e.file_name().to_string_lossy().into_owned();
+            if !hidden&&name.starts_with('.') {continue;}
+            let Ok(m)=fs::symlink_metadata(&p) else{continue};
+            if m.file_type().is_symlink(){continue;}
+            if m.is_dir(){stack.push((p.clone(),depth+1));}
+            let ext=p.extension().and_then(|s|s.to_str()).unwrap_or("").to_lowercase();
+            let matches=match cat{
+                "images"=>m.is_file()&&["jpg","jpeg","png","webp","gif","heic","avif","bmp","svg"].contains(&ext.as_str()),
+                "video"=>m.is_file()&&["mp4","mkv","webm","mov","avi","3gp"].contains(&ext.as_str()),
+                "audio"=>m.is_file()&&["mp3","flac","wav","m4a","aac","ogg","opus"].contains(&ext.as_str()),
+                "documents"=>m.is_file()&&["pdf","txt","md","doc","docx","xls","xlsx","ppt","pptx","odt","epub","csv"].contains(&ext.as_str()),
+                "archives"=>m.is_file()&&archive_format(&p).is_ok(),
+                _=>true
+            };
+            if matches&&name.to_lowercase().contains(&query){rows.push(FileRow::from_metadata(p,name,&m));}
+        }
+    }
+    let mut result=file_page(rows,v);result["truncated"]=json!(truncated);Ok(result)
+}
+fn backup(p:&Path)->Result<PathBuf>{
+    // Original remains untouched until a complete replacement and backup exist.
+    for n in 1..=999{
+        let name=format!("{}.rift-backup-{n}",p.file_name().ok_or_else(||invalid("Missing name"))?.to_string_lossy());
+        let dst=p.with_file_name(name);
+        if fs::symlink_metadata(&dst).is_ok(){continue;}
+        copy_one(p,&dst)?; File::open(&dst)?.sync_all()?;return Ok(dst);
+    }
+    Err(invalid("Too many backups"))
+}
+pub(super) fn edit(v:&Value,elevated:bool)->Result<Value>{
+    if elevated{return Err(invalid("Edit archives in local storage"));}
+    let p=required_path(v,"path",false)?;
+    let ext=p.extension().and_then(|s|s.to_str()).unwrap_or("").to_lowercase();
+    if ext!="zip"&&ext!="7z"{return Err(invalid("Editing is supported for ZIP and 7z only"));}
+    let pass=optional(v,"password");
+    let stage=tempfile::Builder::new().prefix(".rift-edit-").tempdir_in(p.parent().unwrap())?;
+    let workspace=stage.path().join("contents");fs::create_dir(&workspace)?;
+    read_archive(&p,pass,Some(&workspace))?;
+    match string(v,"action")?{
+        "delete"=>{for rel in member_selection(v)?{let target=workspace.join(rel);not_link(&target)?;remove(&target)?;}},
+        "rename"=>{let rel=safe_member(string(v,"member")?)?;let src=workspace.join(rel);not_link(&src)?;let dst=safe_target(src.parent().unwrap(),string(v,"name")?)?;publish(&src,&dst)?;},
+        "add"=>{let dest=if optional(v,"prefix").is_empty(){workspace.clone()}else{workspace.join(safe_member(optional(v,"prefix"))?)};not_link(&dest)?;for src in paths(v,false)?{let name=src.file_name().and_then(|x|x.to_str()).ok_or_else(||invalid("Invalid filename"))?;copy_one(&src,&safe_target(&dest,name)?)?;}},
+        _=>return Err(invalid("Unknown archive edit")),
+    }
+    let sources=fs::read_dir(&workspace)?.map(|e|e.map(|x|x.path())).collect::<std::io::Result<Vec<_>>>()?;
+    // Keep empty ZIP archives valid, including when the final member is deleted.
+    let replacement=stage.path().join(format!("replacement.{ext}"));
+    create_archive(&replacement,&sources,pass,6)?;
+    read_archive(&replacement,pass,None)?;
+    let saved=backup(&p)?;
+    fs::rename(&replacement,&p)?;
+    Ok(json!({"path":p,"backup":saved}))
+}
+pub(super) fn split(v:&Value,elevated:bool)->Result<Value>{
+    let p=required_path(v,"path",elevated)?;
+    let n=v["bytes"].as_u64().ok_or_else(||invalid("Missing part size"))?;
+    if n<1||!p.is_file(){return Err(invalid("Choose a file and valid part size"));}
+    let len=fs::metadata(&p)?.len();
+    let count=len.div_ceil(n).max(1);
+    if count>999{return Err(invalid("Maximum 999 parts"));}
+    let parent=p.parent().unwrap();
+    let base=p.file_name().and_then(|x|x.to_str()).ok_or_else(||invalid("Invalid filename"))?;
+    let dst=safe_target(parent,&format!("{base}.parts"))?;
+    let stage=tempfile::Builder::new().prefix(".rift-split-").tempdir_in(parent)?;
+    let mut input=File::open(&p)?;
+    for i in 1..=count{let mut out=new_file(&stage.path().join(format!("{base}.{i:03}")))?;io::copy(&mut (&mut input).take(n),&mut out)?;out.sync_all()?;}
+    publish(stage.path(),&dst)?;
+    Ok(json!({"path":dst,"count":count}))
+}
+pub(super) fn join(v:&Value,elevated:bool)->Result<Value>{
+    let p=required_path(v,"path",elevated)?;
+    let name=p.file_name().and_then(|x|x.to_str()).ok_or_else(||invalid("Invalid filename"))?;
+    let base=name.strip_suffix(".001").ok_or_else(||invalid("Select the first .001 part"))?;
+    let parent=p.parent().unwrap();
+    let mut parts=BTreeMap::new();
+    for e in fs::read_dir(parent)?{let q=e?.path();let n=q.file_name().unwrap().to_string_lossy();if let Some(s)=n.strip_prefix(&format!("{base}.")){if s.len()==3&&s.bytes().all(|b|b.is_ascii_digit()){let i=s.parse::<usize>()?;if i==0{return Err(invalid("Invalid part number"));}not_link(&q)?;parts.insert(i,q);}}}
+    let first=fs::metadata(&p)?.len();
+    let last=parts.len();
+    let dst=safe_target(parent,base)?;
+    let mut stage=tempfile::Builder::new().prefix(".rift-join-").tempfile_in(parent)?;
+    for i in 1..=last{let q=parts.get(&i).ok_or_else(||invalid("Missing split part"))?;let m=not_link(q)?;if !m.is_file()||m.len()>first||(i<last&&m.len()!=first){return Err(invalid("Inconsistent split part size"));}io::copy(&mut File::open(q)?,stage.as_file_mut())?;}
+    stage.as_file().sync_all()?;stage.persist_noclobber(&dst).map_err(|e|e.error)?;
+    Ok(json!({"path":dst,"count":last}))
+}
+pub(super) fn text_file(v:&Value,elevated:bool)->Result<Value>{
+    let p=required_path(v,"path",elevated)?;
+    let m=not_link(&p)?;
+    if !m.is_file()||m.len()>262144{return Err(invalid("Text editor supports UTF-8 files up to 256 KiB"));}
+    let existing=fs::read_to_string(&p)?;
+    if v["op"]=="read_text"{return Ok(json!({"text":existing}));}
+    let content=string(v,"text")?;
+    if content.len()>262144{return Err(invalid("Text is too large"));}
+    if existing!=string(v,"original")?{return Err(invalid("File changed since opening; reopen it"));}
+    let mut stage=tempfile::Builder::new().prefix(".rift-text-").tempfile_in(p.parent().unwrap())?;
+    stage.as_file_mut().write_all(content.as_bytes())?;stage.as_file().sync_all()?;
+    let saved=backup(&p)?;stage.persist(&p).map_err(|e|e.error)?;
+    Ok(json!({"backup":saved}))
+}

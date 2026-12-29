@@ -28,3 +28,8 @@
 4. Start Shizuku 13+ independently and select Shizuku in Rift. Grant the permission prompt.
 5. Confirm Shizuku reports Connected, open Android/data or Android/obb, and test a copy with disposable files only.
 6. Stop Shizuku and verify the app reports disconnected rather than silently switching access modes.
+
+## v0.2.0 update
+- Eight integration test functions (including optional fixture functions) cover existing operations plus category search, split/join, UTF-8 edit/stale-write rejection, virtual archive folders, selective extraction, and password-protected ZIP/7z editing with original backup.
+- New native list/grid and maximum-refresh window/view requests compile against SDK 35. On-device frame pacing, visual layout and Shizuku authorization remain unverified.
+- Host directory-list microbenchmark and methodology in [PERFORMANCE.md](PERFORMANCE.md); not a real Android comparison.

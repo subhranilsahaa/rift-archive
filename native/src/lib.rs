@@ -1,5 +1,6 @@
 //! Original file engine. Android UI and Binder only send typed JSON requests.
 use serde_json::{json, Value};
+mod advanced;
 use std::{
     collections::HashSet,
     fs::{self, File, Metadata, OpenOptions},
@@ -79,29 +80,48 @@ fn info(p: &Path, m: &Metadata) -> Value {
         "path":p.to_string_lossy(),"directory":m.is_dir(),"link":m.file_type().is_symlink(),
         "size":m.len(),"modified":m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_secs()).unwrap_or(0)})
 }
-fn list(p: &Path, v: &Value) -> Result<Value> {
-    let query = optional(v,"query").to_lowercase();
-    let hidden = v["hidden"].as_bool().unwrap_or(false);
-    let mut rows = Vec::new();
-    for e in fs::read_dir(p)? {
-        let e = e?;
-        let name = e.file_name().to_string_lossy().into_owned();
-        if (!hidden && name.starts_with('.')) || !name.to_lowercase().contains(&query) {continue;}
-        if let Ok(m) = fs::symlink_metadata(e.path()) {rows.push(info(&e.path(), &m));}
-        if rows.len() >= MAX_ENTRIES {return Err(invalid("Folder has too many entries; use search"));}
+// Keep rows as compact typed data through sorting. Construct JSON only for the
+// requested page, avoiding thousands of maps/strings that never cross JNI.
+struct FileRow {
+    path:PathBuf,
+    name:String,
+    sort_name:String,
+    directory:bool,
+    link:bool,
+    size:u64,
+    modified:u64,
+}
+impl FileRow {
+    fn from_metadata(path:PathBuf,name:String,m:&Metadata)->Self {
+        let sort_name=name.to_lowercase();
+        Self{path,name,sort_name,directory:m.is_dir(),link:m.file_type().is_symlink(),size:m.len(),
+            modified:m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_secs()).unwrap_or(0)}
     }
-    let sort = optional(v,"sort");
-    rows.sort_by(|a,b| {
-        let dir = b["directory"].as_bool().cmp(&a["directory"].as_bool());
-        if !dir.is_eq() {return dir;}
-        let ord = match sort {
-            "size"=>b["size"].as_u64().cmp(&a["size"].as_u64()),
-            "date"=>b["modified"].as_u64().cmp(&a["modified"].as_u64()),
-            _=>std::cmp::Ordering::Equal,
-        };
-        ord.then_with(|| a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase()))
-    });
-    Ok(page(rows,v))
+    fn into_json(self)->Value {
+        json!({"name":self.name,"path":self.path.to_string_lossy(),"directory":self.directory,"link":self.link,"size":self.size,"modified":self.modified})
+    }
+}
+fn file_page(mut rows:Vec<FileRow>,v:&Value)->Value {
+    let order=optional(v,"sort");
+    rows.sort_unstable_by(|a,b|b.directory.cmp(&a.directory)
+        .then_with(||match order{"size"=>b.size.cmp(&a.size),"date"=>b.modified.cmp(&a.modified),_=>std::cmp::Ordering::Equal})
+        .then_with(||a.sort_name.cmp(&b.sort_name)).then_with(||a.path.cmp(&b.path)));
+    let total=rows.len();let offset=(v["offset"].as_u64().unwrap_or(0) as usize).min(total);
+    json!({"items":rows.into_iter().skip(offset).take(PAGE).map(FileRow::into_json).collect::<Vec<_>>(),"total":total})
+}
+fn list(p:&Path,v:&Value)->Result<Value> {
+    let query=optional(v,"query").to_lowercase();
+    let hidden=v["hidden"].as_bool().unwrap_or(false);
+    let mut rows=Vec::new();
+    for e in fs::read_dir(p)? {
+        let e=e?;
+        let name=e.file_name().to_string_lossy().into_owned();
+        if (!hidden&&name.starts_with('.'))||(!query.is_empty()&&!name.to_lowercase().contains(&query)){continue;}
+        let path=e.path();
+        if let Ok(m)=fs::symlink_metadata(&path){rows.push(FileRow::from_metadata(path,name,&m));}
+        if rows.len()>=MAX_ENTRIES{return Err(invalid("Folder has too many entries; use search"));}
+    }
+    Ok(file_page(rows,v))
 }
 fn page(rows: Vec<Value>, v:&Value) -> Value {
     let total = rows.len();
@@ -214,15 +234,22 @@ struct Extraction<'a> {
     bytes:u64,
     count:usize,
     seen:HashSet<PathBuf>,
+    selection:Vec<PathBuf>,
+    matched:HashSet<PathBuf>,
 }
 impl<'a> Extraction<'a> {
-    fn new(root:Option<&'a Path>)->Self{Self{root,bytes:0,count:0,seen:HashSet::new()}}
+    fn new(root:Option<&'a Path>)->Self{Self{root,bytes:0,count:0,seen:HashSet::new(),selection:Vec::new(),matched:HashSet::new()}}
     fn claim(&mut self,name:&str,size:u64,dir:bool)->Result<Option<PathBuf>> {
         let relative=safe_member(name)?;
         self.count+=1;
         self.bytes=self.bytes.checked_add(size).ok_or_else(||invalid("Archive expands too far"))?;
         if self.count>MAX_ENTRIES || self.bytes>MAX_EXPANDED {return Err(invalid("Archive exceeds safety limits (50,000 entries / 16 GiB)"));}
         if !self.seen.insert(relative.clone()) {return Err(invalid("Duplicate archive members"));}
+        if !self.selection.is_empty() {
+            let mut include=false;
+            for selected in &self.selection {if relative.starts_with(selected) {self.matched.insert(selected.clone());include=true;}}
+            if !include {return Ok(None);}
+        }
         if let Some(root)=self.root {
             let p=root.join(relative);
             if dir {fs::create_dir_all(&p)?;return Ok(None);}
@@ -254,7 +281,7 @@ fn member(name:&str,size:u64,dir:bool,encrypted:bool)->Value {json!({"name":name
 fn raw_name(p:&Path)->String {
     p.file_stem().unwrap_or_default().to_string_lossy().to_string()
 }
-fn list_archive(p:&Path,password:&str,v:&Value)->Result<Value> {
+fn archive_members(p:&Path,password:&str)->Result<Vec<Value>> {
     let kind=archive_format(p)?;
     let mut rows=Vec::new();
     match kind {
@@ -290,10 +317,15 @@ fn list_archive(p:&Path,password:&str,v:&Value)->Result<Value> {
             }
         }
     }
-    Ok(page(rows,v))
+    Ok(rows)
 }
+fn list_archive(p:&Path,password:&str,v:&Value)->Result<Value>{Ok(page(archive_members(p,password)?,v))}
 fn read_archive(p:&Path,password:&str,root:Option<&Path>)->Result<()> {
+    read_archive_selected(p,password,root,Vec::new())
+}
+fn read_archive_selected(p:&Path,password:&str,root:Option<&Path>,selection:Vec<PathBuf>)->Result<()> {
     let mut ex=Extraction::new(root);
+    ex.selection=selection;
     match archive_format(p)? {
         "zip"=>{
             let mut z=zip::ZipArchive::new(File::open(p)?)?;
@@ -348,6 +380,7 @@ fn read_archive(p:&Path,password:&str,root:Option<&Path>)->Result<()> {
             io::copy(&mut tar.into_inner(), &mut io::sink())?;
         }
     }
+    if ex.selection.iter().any(|p|!ex.matched.contains(p)){return Err(invalid("Selected archive member not found"));}
     Ok(())
 }
 fn tar_write<W:Write>(output:W,tree:&[(PathBuf,PathBuf,Metadata)])->Result<W> {
@@ -402,6 +435,12 @@ fn create_archive(dst:&Path,src:&[PathBuf],password:&str,level:i64)->Result<()> 
 }
 fn execute(v:&Value,elevated:bool)->Result<Value> {
     match string(v,"op")? {
+        "search_tree"=>advanced::search_tree(v,elevated),
+        "archive_browse"=>advanced::browse(v,elevated),
+        "archive_edit"=>advanced::edit(v,elevated),
+        "split"=>advanced::split(v,elevated),
+        "join"=>advanced::join(v,elevated),
+        "read_text"|"write_text"=>advanced::text_file(v,elevated),
         "list"=>list(&required_path(v,"path",elevated)?,v),
         "stat"=>{let p=required_path(v,"path",elevated)?;Ok(info(&p,&fs::metadata(&p)?))},
         "open"=>{let p=required_path(v,"path",elevated)?;if !p.is_file(){return Err(invalid("Select a file"));}Ok(json!({"path":p}))},
@@ -460,7 +499,7 @@ fn execute(v:&Value,elevated:bool)->Result<Value> {
             let parent=required_path(v,"destination",elevated)?;
             let dst=safe_target(&parent,string(v,"name")?)?;
             let stage=tempfile::Builder::new().prefix(".rift-extract-").tempdir_in(&parent)?;
-            read_archive(&p,optional(v,"password"),Some(stage.path()))?;
+            read_archive_selected(&p,optional(v,"password"),Some(stage.path()),advanced::member_selection(v)?)?;
             publish(stage.path(),&dst)?;
             Ok(json!({"path":dst}))
         },
