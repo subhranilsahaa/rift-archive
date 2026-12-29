@@ -36,6 +36,7 @@ jobs:
           export GRADLE_HOME="$(find "$HOME/.gradle/wrapper/dists/gradle-8.9-bin" -type d -name gradle-8.9 -print -quit)"
           test -n "$GRADLE_HOME"
           bash scripts/test-motion.sh
+          bash scripts/test-recent.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Rift-Archive-debug

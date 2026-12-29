@@ -48,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.7.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.8.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -91,5 +91,11 @@ A dedicated Android GET_CONTENT activity provides single/multiple selection, MIM
 - Native Android 14+ predictive back progress/cancellation, Android 13 back callbacks, and earlier Android back behavior.
 - Direct typed picker-page serialization: fresh paired tests measured 0.0405 ms for a cached 10k selective query versus 0.1060 ms Java NIO; no changes to index matching or file operation security. See [validation](docs/GESTURE_VALIDATION.md) and [paired search/file copy and move benchmarks](docs/PERFORMANCE.md#latest--v037-search-optimization-and-file-operation-benchmark-29-december-2026).
 
+## v0.3.8 dismissal and listing reliability
+- Downward swipe dismissal is opt-in for the ordinary single-file/folder action popup only. All other sheets retain normal scrolling and Android back.
+- Ignore stale activity-level back commits when the current window or route no longer consumes Back.
+- Browser Recent files uses a bounded Android filesystem snapshot and cached MediaStore date hints, avoiding the large native Recent request. Paging, unindexed files and date ordering are retained; Rust still handles indexing, file operations and archives.
+- Loading-state feedback no longer displays an empty-folder message during a scan, and file-list response decoding runs on the worker.
+
 ### Pre-release distribution
-Every completed version build should be published as a GitHub pre-release with the same local development signing certificate, signed APK, SHA-256, matching Git tag and validation notes. Do not confuse the separately signed GitHub CI debug artifact with an upgrade-compatible release APK.
+Publish each completed version as a source-only GitHub pre-release with its matching Git tag and validation notes. Deliver the APK privately, signed with the current local development certificate; never publish its key. CI debug artifacts are separately signed.

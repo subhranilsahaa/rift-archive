@@ -15,11 +15,13 @@ import org.json.JSONObject
  * scan. This is deliberately bounded and cached; do not query it on UI thread.
  */
 object RecentDates{
-    @Volatile private var cached:Pair<Long,JSONObject>?=null
-    fun read(context:Context,cancel:CancellationSignal?=null):JSONObject{
+    @Volatile private var cached:Pair<Long,Map<String,Long>>?=null
+    fun read(context:Context,cancel:CancellationSignal?=null):JSONObject=JSONObject(readMap(context,cancel))
+    fun readMap(context:Context,cancel:CancellationSignal?=null):Map<String,Long>{
         val now=SystemClock.elapsedRealtime()
-        cached?.takeIf{now-it.first<10_000}?.let{return JSONObject(it.second.toString())}
-        val result=JSONObject()
+        cancel?.throwIfCanceled()
+        cached?.takeIf{now-it.first<10_000}?.let{return it.second}
+        val result=LinkedHashMap<String,Long>()
         try{
             val uri=MediaStore.Files.getContentUri("external")
             val projection=arrayOf(MediaStore.MediaColumns.DATA,MediaStore.MediaColumns.DATE_ADDED)
@@ -36,11 +38,10 @@ object RecentDates{
                 while(c.moveToNext()&&count++<10_000){
                     cancel?.throwIfCanceled()
                     val path=c.getString(0)?:continue;val added=c.getLong(1)
-                    if(path.startsWith("/storage/")&&added>0)result.put(path,added)
+                    if(path.startsWith("/storage/")&&added>0)result[path]=added
                 }
             }
         }catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){/* Providers may restrict indexed file visibility. */}
-        cached=now to result
-        return JSONObject(result.toString())
+        return java.util.Collections.unmodifiableMap(result).also{cached=now to it}
     }
 }

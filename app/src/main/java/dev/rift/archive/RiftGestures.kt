@@ -106,7 +106,12 @@ internal class RiftActivityBack(
             }
         },
         cancelled={if(preview){restore(true);preview=false}},
-        invoked={if(preview){restore(false);preview=false};onBack()})
+        invoked={
+            if(preview){restore(false);preview=false}
+            // A delayed callback from a dismissed dialog or changed route must
+            // never fall through to Activity.finish() on a now-unhandled root.
+            if(view.hasWindowFocus()&&consumes())onBack()
+        })
 
     private fun restore(animate:Boolean){
         if(!animate||motion.gestureLevel(view)==MotionLevel.OFF||!view.isAttachedToWindow)motion.reset(view)
@@ -123,6 +128,7 @@ internal class RiftActivityBack(
 internal class RiftActionSheetLayout(
     context:Context,
     private val motion:RiftMotion,
+    private val swipeDismiss:Boolean,
     private val dismissSheet:()->Unit
 ):LinearLayout(context) {
     var scrollingContent:ScrollView?=null
@@ -181,6 +187,9 @@ internal class RiftActionSheetLayout(
 
     override fun dispatchTouchEvent(e:MotionEvent):Boolean {
         if(closing||predictive)return true
+        // Default is ordinary child touch/scroll dispatch. Only the explicitly
+        // opted-in single-file action popup may intercept a vertical drag.
+        if(!swipeDismiss)return super.dispatchTouchEvent(e)
         when(e.actionMasked){
             MotionEvent.ACTION_DOWN->{
                 clearTouch();ignoreUntilUp=false;motion.reset(this)

@@ -45,6 +45,7 @@ class MainActivity : Activity() {
             fun from(j:JSONObject)=Item(j.getString("name"),j.getString("path"),j.optBoolean("directory"),j.optBoolean("link"),j.optLong("size"),j.optLong("modified"))
         }
     }
+    private data class ListingResult(val rows:List<Item>,val nextOffset:Int,val total:Int,val truncated:Boolean)
     private data class Clipboard(val files:List<Item>,val move:Boolean,val elevated:Boolean)
     private val preferences by lazy { getSharedPreferences("rift_settings", MODE_PRIVATE) }
     private val motion by lazy{RiftMotion(this)}
@@ -113,8 +114,9 @@ class MainActivity : Activity() {
     private var folderTarget:EditText?=null
     private var exportPending:Pair<Item,Boolean>?=null
     private var importPending:Pair<String,Boolean>?=null
-    private val recentSession=UUID.randomUUID().toString()
-    private var recentGeneration=0L
+    // Only the listing worker owns this immutable, paged snapshot.
+    private var recentSnapshot:RecentListing.Snapshot?=null
+    private val recentCancelled=java.util.concurrent.atomic.AtomicBoolean(false)
     private var bg=0; private var surface=0; private var ink=0; private var muted=0; private var line=0; private var accent=0; private var accentSoft=0
 
     private fun dp(n:Int)=(n*resources.displayMetrics.density+0.5f).toInt()
@@ -206,7 +208,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         activityBack?.close();activityBack=null
         if(::shizuku.isInitialized)shizuku.close()
-        runCatching{NativeCore.execute(request("picker_cancel","session" to recentSession,"generation" to recentGeneration).toString(),false)}
+        recentCancelled.set(true)
         searchHandler.removeCallbacksAndMessages(null);cancelSearch();searchWorker.shutdownNow();warmWorker.shutdownNow();if(::thumbnailer.isInitialized)thumbnailer.close()
         worker.shutdown()
         super.onDestroy()
@@ -390,6 +392,7 @@ class MainActivity : Activity() {
     private fun <T> task(label:String,blocking:Boolean=true,job:()->T,success:(T)->Unit,fail:((String)->Unit)?=null){
         if(busy){if(!blocking)pendingRefresh=true;else toast("Another operation is running");return}
         busy=true;progress.visibility=View.VISIBLE;countText.text=label
+        if(label=="Loading files"&&::emptyView.isInitialized)emptyView.visibility=View.GONE
         renderActions()
         val dialog=if(blocking)AlertDialog.Builder(this).setTitle(label)
             .setView(ProgressBar(this).apply {isIndeterminate=true;setPadding(dp(24),dp(20),dp(24),dp(20))})
@@ -477,17 +480,33 @@ class MainActivity : Activity() {
         if(!more){motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error="";renderList()}
         updateHeader()
         val localRecent=a==null&&category=="recent"&&!elevated
+        val requestedOffset=if(more)listingOffset else 0
         val req=when{
+            localRecent->null
             a!=null->request("archive_browse","path" to a.working,"prefix" to a.prefix,"password" to a.password,"query" to query,"sort" to sort,"offset" to if(more)listingOffset else 0)
-            localRecent&&more->request("picker_page","session" to recentSession,"generation" to recentGeneration,"offset" to listingOffset)
-            localRecent->request("picker_begin","root" to root,"path" to root,"roots" to JSONArray(storageVolumes()),"session" to recentSession,"generation" to ++recentGeneration,"query" to query,"hidden" to hidden,"recursive" to true,"category" to "recent","sort" to "recent","descending" to true,"mime_types" to JSONArray(listOf("*/*")))
             else->request(if(recursive||category.isNotEmpty())"search_tree" else "list","path" to current,"category" to category,"query" to query,"hidden" to hidden,"sort" to sort,"offset" to if(more)listingOffset else 0)
         }
-        task("Loading files",false,{if(requestedCategory=="recent"&&!more&&!requestedMode)req.put("added_dates",RecentDates.read(this));execute(req,if(a!=null)false else requestedMode)},{d->
+        val showHidden=hidden
+        task("Loading files",false,{
+            if(localRecent){
+                if(!more||recentSnapshot==null){
+                    recentSnapshot=RecentListing.scan(storageVolumes(),showHidden,RecentDates.readMap(this),cancelled={recentCancelled.get()})
+                }
+                val page=checkNotNull(recentSnapshot).page(requestedOffset)
+                ListingResult(page.rows.map{Item(it.name,it.path,false,false,it.size,it.modified)},page.nextOffset,page.total,page.truncated)
+            }else{
+                recentSnapshot=null
+                val d=execute(checkNotNull(req),if(a!=null)false else requestedMode)
+                val array=d.getJSONArray("items")
+                // Validate and decode the response on the worker, not in the UI callback.
+                val rows=List(array.length()){Item.from(array.getJSONObject(it))}
+                ListingResult(rows,d.optInt("next_offset",requestedOffset+rows.size),d.getInt("total"),d.optBoolean("truncated"))
+            }
+        },{d->
             if(current!=requestedPath||elevated!=requestedMode||archive!==a||a?.prefix!=prefix||category!=requestedCategory||query!=requestedQuery){if(query.isBlank()||archive!=null)load();return@task}
-            val array=d.getJSONArray("items");for(i in 0 until array.length())items.add(Item.from(array.getJSONObject(i)))
-            val previousOffset=listingOffset;listingOffset=d.optInt("next_offset",listingOffset+array.length());val reported=d.getInt("total");total=if(listingOffset>=reported||(array.length()==0&&listingOffset<=previousOffset))items.size else reported;truncated=d.optBoolean("truncated");error="";renderList()
-            if(array.length()==0&&listingOffset>previousOffset&&listingOffset<total)list.post{if(!busy&&current==requestedPath&&query==requestedQuery&&archive===a)load(true)}
+            items.addAll(d.rows)
+            val previousOffset=listingOffset;listingOffset=d.nextOffset;val reported=d.total;total=if(listingOffset>=reported||(d.rows.isEmpty()&&listingOffset<=previousOffset))items.size else reported;truncated=d.truncated;error="";renderList()
+            if(d.rows.isEmpty()&&listingOffset>previousOffset&&listingOffset<total)list.post{if(!busy&&current==requestedPath&&query==requestedQuery&&archive===a)load(true)}
             if(!more){
                 list.setSelection(0)
                 if(requestedQuery.isBlank()){
@@ -663,7 +682,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.7").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.8").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()
@@ -680,11 +699,11 @@ class MainActivity : Activity() {
         search.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken,0);renderList()
     }
     private data class SheetAction(val label:String,val icon:String,val danger:Boolean=false,val run:()->Unit)
-    private fun actionSheet(title:String,subtitle:String,headerItem:Item?,primary:List<SheetAction>,groups:List<List<SheetAction>>){
+    private fun actionSheet(title:String,subtitle:String,headerItem:Item?,primary:List<SheetAction>,groups:List<List<SheetAction>>,swipeDismiss:Boolean=false){
         if(isFinishing||isDestroyed)return
         val dialog=Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val panel=RiftActionSheetLayout(this,motion){dialog.dismiss()}.apply{
+        val panel=RiftActionSheetLayout(this,motion,swipeDismiss){dialog.dismiss()}.apply{
             background=GradientDrawable().apply{setColor(surface);cornerRadii=floatArrayOf(dp(24).toFloat(),dp(24).toFloat(),dp(24).toFloat(),dp(24).toFloat(),0f,0f,0f,0f)}
             setPadding(dp(16),dp(10),dp(16),dp(12))
         }
@@ -774,7 +793,7 @@ class MainActivity : Activity() {
             management.add(SheetAction("Split file","split"){splitFile(item)})
             if(item.name.endsWith(".001"))management.add(SheetAction("Join parts","archive"){mutate(request("join","path" to item.path),"Joining parts","Joined")})
         }
-        actionSheet(item.name,if(item.directory)"Folder" else size(item.size)+" · "+extension(item.name).uppercase(Locale.ROOT).ifBlank{"File"},item,primary,listOf(general,management,listOf(SheetAction("Delete","delete",true){delete(listOf(item))})))
+        actionSheet(item.name,if(item.directory)"Folder" else size(item.size)+" · "+extension(item.name).uppercase(Locale.ROOT).ifBlank{"File"},item,primary,listOf(general,management,listOf(SheetAction("Delete","delete",true){delete(listOf(item))})),swipeDismiss=true)
     }
     private fun selectionMenu(){
         val s=selectedItems();if(s.isEmpty())return
