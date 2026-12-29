@@ -8,6 +8,10 @@ Model name:                              AMD EPYC 9V74 80-Core Processor
 rustc 1.88.0 (6b00bc388 2025-06-23)
 openjdk version "17.0.21.1" 2026-11-17
 === DIRECTORY ===
+Rust,1000,median=1.104,p95=1.260
+Java,1000,median=5.437,p95=6.688
+Rust,10000,median=5.103,p95=5.189
+Java,10000,median=29.457,p95=35.398
 === SEARCH ===
 Entries: 10000 (+200 directories)
 Rust cold index + query: median=8.634,p95=8.691
