@@ -1,0 +1,43 @@
+name: Recents and archive runtime smoke test
+on:
+  push:
+    branches: ['test/recents-runtime-v0.3.12']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: '52591644986'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -e /dev/kvm
+      - name: Obtain candidate
+        run: |
+          gh run watch "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --exit-status
+          gh run download "$BUILD_RUN" -n Rift-Archive-debug -D "$RUNNER_TEMP/rift-ci"
+      - name: Test Recents and Create archive
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: python3 device-tests/recents-runtime.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recents-runtime-results
+          path: ${{ runner.temp }}/recents-results
