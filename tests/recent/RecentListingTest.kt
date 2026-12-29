@@ -35,8 +35,24 @@ fun main(){
         verify(!page.truncated&&page.nextOffset==3,"Complete scan")
         val hidden=RecentListing.scan(volumes,true,dates).page(0)
         verify(hidden.total==5,"Hidden entries opt in")
+        val indexed=RecentListing.indexed(volumes,false,linkedMapOf(
+            second.toString() to 6_000_000_000L,first.toString() to 5_000_000_000L,
+            primary.resolve("link.txt").toString() to 7_000_000_000L,
+            primary.resolve(".hidden/inside.txt").toString() to 8_000_000_000L,
+            primary.resolve("missing.txt").toString() to 9_000_000_000L,
+            root.resolve("outside.txt").toString() to 10_000_000_000L))
+        verify(indexed.page(0).rows.map{it.name}==listOf("beta.jpg","alpha.txt"),"Index preview validates scope, hidden, symlink and missing files")
+        verify(indexed.filtered{it.name.endsWith(".jpg")}.total==1,"Filtered preview")
+        verify(indexed.prefix(1).size==1&&indexed.indexOf(first.toString())==1,"Preview paging and anchor")
+        verify(indexed.including(RecentListing.scan(volumes,false,dates)).total==3,"Index plus unindexed files deduplicates")
+        file(primary.resolve("Android/data/private.txt"))
+        file(primary.resolve(".rift-stage-test/work.txt"))
+        verify(RecentListing.scan(volumes,true,dates).total==5,"Restricted and staging paths never surface")
         repeat(600){file(primary.resolve("bulk/file-${it.toString().padStart(3,'0')}.txt"))}
-        val all=RecentListing.scan(volumes,false,dates)
+        var firstPage:RecentListing.Snapshot?=null
+        val all=RecentListing.scan(volumes,false,dates,onFirst={firstPage=it})
+        verify(firstPage?.total==32&&all.total==603,"Fallback publishes before complete walk")
+        verify(RecentListing.scan(volumes,false,dates,accept={it.name.endsWith(".jpg")}).total==1,"MIME-filtered scan")
         val p1=all.page(0);val p2=all.page(p1.nextOffset);val p3=all.page(p2.nextOffset);val p4=all.page(p3.nextOffset)
         verify(p1.rows.size==256&&p2.rows.size==256&&p3.rows.size==91&&p4.rows.isEmpty(),"256-row paging, no lost final page")
         verify((p1.rows+p2.rows+p3.rows).map{it.path}.toSet().size==603,"No duplicate or missing page rows")
@@ -48,6 +64,17 @@ fun main(){
         verify(runCatching{RecentListing.scan(volumes,false,dates,cancelled={++cancelChecks>3})}.exceptionOrNull() is CancellationException,"Cancellation")
         verify(runCatching{RecentListing.scan(listOf(root.resolve("absent").toString()),false,emptyMap())}.isFailure,"Missing roots report an error")
         println("Recent listing: $checks assertions passed")
+        // Same filesystem fixture, warmed JVM; compare the old first-result work
+        // (complete walk) with the new validated indexed first page. Excludes
+        // Android's provider query, UI rendering and phone storage latency.
+        repeat(5400){file(primary.resolve("benchmark/file-${it.toString().padStart(5,'0')}.txt"))}
+        repeat(2){RecentListing.scan(volumes,false,dates);RecentListing.indexed(volumes,false,dates)}
+        val fullTimes=ArrayList<Long>();val firstTimes=ArrayList<Long>()
+        repeat(7){
+            var t=System.nanoTime();check(RecentListing.scan(volumes,false,dates).total==6003);fullTimes.add(System.nanoTime()-t)
+            t=System.nanoTime();check(RecentListing.indexed(volumes,false,dates).total==2);firstTimes.add(System.nanoTime()-t)
+        }
+        println("Recents fixture (6003 files; 2 indexed): full walk median ${fullTimes.sorted()[3]/1e6} ms; verified preview median ${firstTimes.sorted()[3]/1e6} ms (JVM only)")
     }finally{
         root.toFile().walkBottomUp().forEach{it.delete()}
     }

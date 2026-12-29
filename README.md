@@ -114,3 +114,9 @@ Publish each completed version as a GitHub pre-release with its matching Git tag
 
 ## v0.3.11 — System Files picker
 Rift Archive now registers a separate local, read-only Android DocumentsProvider. After granting local storage access in Rift, choose Files in a compatible browser/app and open the Files drawer → Rift Archive to browse shared storage. The original Rift GET_CONTENT picker is unchanged. Android controls which sources appear in its top-level chooser; the provider never bypasses URI grants or exposes Shizuku-only and private app paths.
+
+## v0.3.12 — Progressive Recents and compact archive creation
+
+- Recents (ordinary shared storage and Rift's own picker) now shows a bounded, verified MediaStore date-index preview before the filesystem walk; unindexed files arrive through a cancellable background scan, with stable paging and scroll-position retention. Refresh invalidates cached date hints. Privileged Shizuku browsing remains unchanged.
+- Create archive uses a compact modal with inline destination selection, side-by-side format/compression controls, optional expandable password protection, and fixed actions. ZIP/7z encryption, naming, format-specific levels, and destination validation remain supported.
+- Android controls the first chooser. Rift's DocumentsProvider is available from compatible system Files pickers; it cannot force its icon into Chrome/OEM-specific top-level menus.

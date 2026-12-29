@@ -91,6 +91,9 @@ class PickerActivity:Activity(){
     private var previousGranted=false
     private var cloudPage=emptyList<Entry>()
     private var nativeOffset=0
+    private var recentSnapshot:RecentListing.Snapshot?=null
+    private var recentRefreshing=false
+    private var recentVolumes=emptyList<String>()
     private var indexing=false
     private var scanned=0
     private val indexPoll=Runnable{if(indexing&&!isDestroyed&&!isFinishing)reload(true)}
@@ -180,7 +183,7 @@ class PickerActivity:Activity(){
     }
     override fun onDestroy(){activityBack?.close();activityBack=null;handler.removeCallbacksAndMessages(null);cancelWork();reader.shutdownNow();warmer.shutdownNow();thumbnails.close();super.onDestroy()}
     private fun cancelWork(){
-        handler.removeCallbacks(indexPoll);indexing=false;scanned=0
+        handler.removeCallbacks(indexPoll);indexing=false;scanned=0;recentSnapshot=null;recentRefreshing=false
         signal?.cancel();signal=null;job?.cancel(true);job=null
         val old=serial.getAndIncrement()
         runCatching{NativeCore.execute(request("picker_cancel","session" to session,"generation" to old).toString(),false)}
@@ -217,7 +220,7 @@ class PickerActivity:Activity(){
         sortRow.addView(recursiveButton,LinearLayout.LayoutParams(-2,dp(40)).apply{marginEnd=dp(8)})
         sortRow.addView(action("Sort"){sortDialog()},LinearLayout.LayoutParams(-2,dp(40)))
         sortRow.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
-        sortRow.addView(icon("↻","Refresh"){runCatching{NativeCore.execute(request("index_invalidate").toString(),false)};reload()},LinearLayout.LayoutParams(dp(44),dp(40)))
+        sortRow.addView(icon("↻","Refresh"){RecentDates.invalidate();runCatching{NativeCore.execute(request("index_invalidate").toString(),false)};reload()},LinearLayout.LayoutParams(dp(44),dp(40)))
         rootView.addView(sortRow)
         if(!foldersOnly){
             val horizontal=HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false}
@@ -295,7 +298,7 @@ class PickerActivity:Activity(){
         if(list.alpha!=desiredAlpha)list.alpha=desiredAlpha
         if(list.isEnabled==pendingSearchResults)list.isEnabled=!pendingSearchResults
         if(rebind)(list.adapter as? BaseAdapter)?.notifyDataSetChanged()
-        metadata.text=when{pendingSearchResults->"Searching…";busy->"Loading…";error.isNotEmpty()->"Unavailable";indexing->"$total · indexing";else->"$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"}
+        metadata.text=when{pendingSearchResults->"Searching…";busy->"Loading…";error.isNotEmpty()->"Unavailable";recentRefreshing->"$total · updating";indexing->"$total · indexing";else->"$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"}
         loading.visibility=if(busy||paging||pendingSearchResults)View.VISIBLE else View.GONE
         empty.visibility=if(rows.isEmpty()&&!busy)View.VISIBLE else View.GONE
         empty.text=when{error.isNotEmpty()->"$error\n\nTap to retry";tree==null&&!hasStorage()->"Allow device file access\n\nTap here, or choose System files / Cloud & other.";indexing->"Scanning storage…\n$scanned entries checked";lastQuery.isNotEmpty()->"No matching files";else->"No matching files in this location"}
@@ -345,6 +348,7 @@ class PickerActivity:Activity(){
         val treeId=treeStack.lastOrNull()?.first?:t?.id
         val place=MotionPlace("$vol|$location|$recent|$category|$recursive|${t?.uri}|$treeId",if(t==null)location else t.uri.toString()+"/"+treeStack.joinToString("/"){it.first})
         val scanVolumes=if(isRecent||(searching&&searchAll))volumes().map{it.path}else listOf(vol)
+        if(isRecent&&t==null&&!foldersOnly){loadRecent(gen,scanVolumes,hide,cancellation,place);return}
         val req=filters(request("picker_begin","root" to vol,"path" to location,"session" to session,"generation" to gen,"query" to q,"hidden" to hide,"recursive" to all,"category" to category,"sort" to if(isRecent)"recent" else order,"descending" to if(isRecent)true else desc))
         if(isRecent)req.put("roots",JSONArray(scanVolumes))
         if(searching)req.put("indexed",true).put("progressive",true).put("scope_all",searchAll).put("index_roots",JSONArray(volumes().map{it.path})).put("include_dirs",true).put("category",if(recent)"" else  category).put("sort",if(order=="recent")"name" else order)
@@ -385,8 +389,43 @@ class PickerActivity:Activity(){
             }
         }
     }
+    private fun recentEntries(snapshot:RecentListing.Snapshot,count:Int,volumes:List<String>):List<Entry> =
+        snapshot.prefix(count).mapNotNull{r->
+            val scope=volumes.firstOrNull{r.path.startsWith("$it/")}?:return@mapNotNull null
+            Entry(r.name,r.path,scope,PickerContract.recentMime(r.name,types),false,r.size,r.modified,r.added)
+        }
+    private fun loadRecent(gen:Long,vols:List<String>,showHidden:Boolean,cancellation:CancellationSignal,place:MotionPlace){
+        recentVolumes=vols
+        val requestedTypes=types.toList()
+        job=reader.submit{
+            try{
+                RecentPipeline.load(this,vols,showHidden,cancellation,accept={PickerContract.matches(PickerContract.recentMime(it.name,requestedTypes),requestedTypes)}){snapshot,complete->
+                    runOnUiThread{
+                        if(serial.get()!=gen||isDestroyed||isFinishing||!recent||lastQuery.isNotBlank()||tree!=null)return@runOnUiThread
+                        val anchor=rows.getOrNull(list.firstVisiblePosition)?.id;val top=list.getChildAt(0)?.top?:0
+                        val count=maxOf(RecentListing.PAGE_SIZE,rows.size,anchor?.let{snapshot.indexOf(it)+1}?:0)
+                        recentSnapshot=snapshot;recentRefreshing=!complete
+                        rows.clear();rows.addAll(recentEntries(snapshot,count,vols));nativeOffset=rows.size;total=snapshot.total
+                        truncated=snapshot.page(0).truncated;busy=rows.isEmpty()&&!complete;pendingSearchResults=false
+                        refreshRows()
+                        val at=anchor?.let{snapshot.indexOf(it)}?:-1
+                        if(at>=0){if(list is ListView)(list as ListView).setSelectionFromTop(at,top) else list.setSelection(at)}
+                        val previous=presentedPlace;presentedPlace=place
+                        if(previous!=null&&previous.key!=place.key)motion.folder(if(rows.isEmpty())empty else list,MotionPolicy.direction(previous.path,place.path))
+                    }
+                }
+            }catch(e:Exception){runOnUiThread{
+                if(serial.get()==gen&&!isDestroyed&&!isFinishing){busy=false;recentRefreshing=false;pendingSearchResults=false;if(rows.isEmpty())error=e.message?:"Unable to open recent files";refreshRows()}
+            }}
+        }
+    }
     private fun loadMore(){
         if(busy||paging||indexing||pendingSearchResults||finishingSelection||rows.size>=total)return
+        recentSnapshot?.let{snapshot->
+            val page=snapshot.page(nativeOffset)
+            val batch=page.rows.mapNotNull{r->val scope=recentVolumes.firstOrNull{r.path.startsWith("$it/")}?:return@mapNotNull null;Entry(r.name,r.path,scope,PickerContract.recentMime(r.name,types),false,r.size,r.modified,r.added)}
+            rows.addAll(batch);nativeOffset=page.nextOffset;total=page.total;refreshRows();return
+        }
         if(tree!=null){
             val end=(rows.size+256).coerceAtMost(cloudPage.size)
             if(end>rows.size){rows.addAll(cloudPage.subList(rows.size,end));refreshRows()}

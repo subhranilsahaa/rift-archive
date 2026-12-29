@@ -119,9 +119,13 @@ class MainActivity : Activity() {
     private var importPending:Pair<String,Boolean>?=null
     private data class InstallRequest(val uris:List<Uri>,val bundle:Boolean)
     private var installPending:InstallRequest?=null
-    // Only the listing worker owns this immutable, paged snapshot.
+    // UI-owned snapshot; generation guards prevent callbacks after navigation.
     private var recentSnapshot:RecentListing.Snapshot?=null
-    private val recentCancelled=java.util.concurrent.atomic.AtomicBoolean(false)
+    private val recentWorker=Executors.newSingleThreadExecutor()
+    private var recentSignal:android.os.CancellationSignal?=null
+    private var recentJob:java.util.concurrent.Future<*>?=null
+    private var recentGeneration=0L
+    private var recentRefreshing=false
     private var bg=0; private var surface=0; private var ink=0; private var muted=0; private var line=0; private var accent=0; private var accentSoft=0
 
     private fun dp(n:Int)=(n*resources.displayMetrics.density+0.5f).toInt()
@@ -217,7 +221,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         activityBack?.close();activityBack=null
         if(::shizuku.isInitialized)shizuku.close()
-        recentCancelled.set(true)
+        cancelRecent();recentWorker.shutdownNow()
         searchHandler.removeCallbacksAndMessages(null);cancelSearch();searchWorker.shutdownNow();warmWorker.shutdownNow();if(::thumbnailer.isInitialized)thumbnailer.close()
         worker.shutdown()
         super.onDestroy()
@@ -285,6 +289,7 @@ class MainActivity : Activity() {
     }
     private fun updateFab(){if(!::fab.isInitialized)return;motion.show(fab,!busy&&!searchBusy&&query.isBlank()&&selected.isEmpty()&&clipboard==null&&archive==null&&category.isEmpty()&&(!::search.isInitialized||!search.hasFocus()),"fab")}
     private fun refreshListing(){
+        RecentDates.invalidate()
         runCatching{NativeCore.execute(request("index_invalidate").toString(),false)}
         if(elevated&&::shizuku.isInitialized&&shizuku.active){
             task("Refreshing",false,{execute(request("index_invalidate"),true)},{load()})
@@ -406,6 +411,7 @@ class MainActivity : Activity() {
     }
     private fun <T> task(label:String,blocking:Boolean=true,job:()->T,success:(T)->Unit,fail:((String)->Unit)?=null){
         if(busy){if(!blocking)pendingRefresh=true;else toast("Another operation is running");return}
+        if(blocking)RecentDates.invalidate()
         busy=true;progress.visibility=View.VISIBLE;countText.text=label
         if(label=="Loading files"&&::emptyView.isInitialized)emptyView.visibility=View.GONE
         renderActions()
@@ -486,37 +492,26 @@ class MainActivity : Activity() {
         return result.map{runCatching{File(it).canonicalPath}.getOrDefault(it)}.distinct()
     }
     private fun load(more:Boolean=false){
-        if(archive==null&&query.isNotBlank()){searchFiles(more);return}
+        if(archive==null&&query.isNotBlank()){cancelRecent();searchFiles(more);return}
         if(searchBusy||searchIndexing||searchJob!=null)cancelSearch()
         pendingSearchResults=false
         if(busy){pendingRefresh=true;return}
         val a=archive;val requestedPath=current;val requestedMode=elevated;val prefix=a?.prefix;val requestedCategory=category;val requestedQuery=query
         val place=MotionPlace("$requestedMode|$requestedCategory|$recursive|$requestedPath|${a?.working}|$prefix",if(a==null)requestedPath else a.working+"/"+prefix.orEmpty())
+        if(a==null&&category=="recent"&&!elevated){loadRecent(more,place);return}
+        cancelRecent()
         if(!more){motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error="";renderList()}
         updateHeader()
-        val localRecent=a==null&&category=="recent"&&!elevated
         val requestedOffset=if(more)listingOffset else 0
         val req=when{
-            localRecent->null
             a!=null->request("archive_browse","path" to a.working,"prefix" to a.prefix,"password" to a.password,"query" to query,"sort" to sort,"offset" to if(more)listingOffset else 0)
             else->request(if(recursive||category.isNotEmpty())"search_tree" else "list","path" to current,"category" to category,"query" to query,"hidden" to hidden,"sort" to sort,"offset" to if(more)listingOffset else 0)
         }
-        val showHidden=hidden
         task("Loading files",false,{
-            if(localRecent){
-                if(!more||recentSnapshot==null){
-                    recentSnapshot=RecentListing.scan(storageVolumes(),showHidden,RecentDates.readMap(this),cancelled={recentCancelled.get()})
-                }
-                val page=checkNotNull(recentSnapshot).page(requestedOffset)
-                ListingResult(page.rows.map{Item(it.name,it.path,false,false,it.size,it.modified)},page.nextOffset,page.total,page.truncated)
-            }else{
-                recentSnapshot=null
-                val d=execute(checkNotNull(req),if(a!=null)false else requestedMode)
-                val array=d.getJSONArray("items")
-                // Validate and decode the response on the worker, not in the UI callback.
-                val rows=List(array.length()){Item.from(array.getJSONObject(it))}
-                ListingResult(rows,d.optInt("next_offset",requestedOffset+rows.size),d.getInt("total"),d.optBoolean("truncated"))
-            }
+            val d=execute(req,if(a!=null)false else requestedMode)
+            val array=d.getJSONArray("items")
+            val rows=List(array.length()){Item.from(array.getJSONObject(it))}
+            ListingResult(rows,d.optInt("next_offset",requestedOffset+rows.size),d.getInt("total"),d.optBoolean("truncated"))
         },{d->
             if(current!=requestedPath||elevated!=requestedMode||archive!==a||a?.prefix!=prefix||category!=requestedCategory||query!=requestedQuery){if(query.isBlank()||archive!=null)load();return@task}
             items.addAll(d.rows)
@@ -531,16 +526,57 @@ class MainActivity : Activity() {
             }
         },{message->error=message;renderList()})
     }
+    private fun cancelRecent(){
+        recentGeneration++;recentSignal?.cancel();recentSignal=null;recentJob?.cancel(true);recentJob=null
+        recentSnapshot=null;recentRefreshing=false
+    }
+    private fun loadRecent(more:Boolean,place:MotionPlace){
+        if(more){
+            val page=recentSnapshot?.page(listingOffset)?:return
+            if(page.nextOffset<=listingOffset)return
+            items.addAll(page.rows.map{Item(it.name,it.path,false,false,it.size,it.modified)})
+            listingOffset=page.nextOffset;total=page.total;truncated=page.truncated;renderList();return
+        }
+        cancelRecent()
+        motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error=""
+        recentRefreshing=true;updateHeader();renderList();list.setSelection(0)
+        val generation=recentGeneration;val cancellation=android.os.CancellationSignal();recentSignal=cancellation
+        val showHidden=hidden
+        recentJob=recentWorker.submit{
+            try{
+                RecentPipeline.load(this,storageVolumes(),showHidden,cancellation){snapshot,complete->
+                    runOnUiThread{
+                        if(generation!=recentGeneration||isDestroyed||isFinishing||category!="recent"||elevated||archive!=null||query.isNotBlank())return@runOnUiThread
+                        if(busy){pendingRefresh=true;return@runOnUiThread}
+                        val anchor=items.getOrNull(list.firstVisiblePosition)?.path;val top=list.getChildAt(0)?.top?:0
+                        val count=maxOf(RecentListing.PAGE_SIZE,items.size,anchor?.let{snapshot.indexOf(it)+1}?:0,selected.maxOfOrNull{snapshot.indexOf(it)+1}?:0)
+                        val page=snapshot.prefix(count)
+                        recentSnapshot=snapshot;recentRefreshing=!complete
+                        items.clear();items.addAll(page.map{Item(it.name,it.path,false,false,it.size,it.modified)})
+                        selected.retainAll(items.map{it.path}.toSet())
+                        listingOffset=page.size;total=snapshot.total;truncated=snapshot.page(0).truncated;error=""
+                        renderList()
+                        val at=anchor?.let{snapshot.indexOf(it)}?:-1
+                        if(at>=0){if(list is ListView)(list as ListView).setSelectionFromTop(at,top) else list.setSelection(at)}
+                        val previous=presentedPlace;presentedPlace=place
+                        if(previous!=null&&previous.key!=place.key)motion.folder(if(items.isEmpty())emptyView else list,MotionPolicy.direction(previous.path,place.path))
+                    }
+                }
+            }catch(e:Exception){runOnUiThread{
+                if(generation==recentGeneration&&!isFinishing&&!isDestroyed){recentRefreshing=false;if(items.isEmpty())error=e.message?:"Unable to open recent files";renderList()}
+            }}
+        }
+    }
     private fun renderList(rebind:Boolean=true){
         if(!::list.isInitialized)return
         val desiredAlpha=if(pendingSearchResults).55f else 1f
         if(list.alpha!=desiredAlpha)list.alpha=desiredAlpha
         if(list.isEnabled==pendingSearchResults)list.isEnabled=!pendingSearchResults
         if(rebind)(list.adapter as BaseAdapter).notifyDataSetChanged()
-        countText.text=if(pendingSearchResults||searchBusy&&items.isEmpty())"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else if(searchIndexing)"$total · indexing" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
-        emptyView.text=if(error.isNotBlank())"Unable to open\n$error" else if(searchIndexing)"Scanning storage…\n${searchScanned} entries checked" else if(query.isNotBlank())"No matching files" else "This folder is empty"
+        countText.text=if(pendingSearchResults||searchBusy&&items.isEmpty())"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else if(recentRefreshing)if(total==0)"Loading recents…" else "$total · updating" else if(searchIndexing)"$total · indexing" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
+        emptyView.text=if(error.isNotBlank())"Unable to open\n$error" else if(recentRefreshing)"Finding recent files…" else if(searchIndexing)"Scanning storage…\n${searchScanned} entries checked" else if(query.isNotBlank())"No matching files" else "This folder is empty"
         emptyView.visibility=if(items.isEmpty()&&!busy&&!searchBusy)View.VISIBLE else View.GONE
-        progress.visibility=if(busy||searchBusy||pendingSearchResults)View.VISIBLE else View.GONE
+        progress.visibility=if(busy||searchBusy||pendingSearchResults||recentRefreshing&&items.isEmpty())View.VISIBLE else View.GONE
         renderActions()
     }
     private fun renderActions(){
@@ -935,6 +971,37 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener{if(folderTarget!=null&&folderTarget?.isAttachedToWindow==false)folderTarget=null}
         return dialog
     }
+    /** Only the create form gets this layout. Extraction and other dialogs are unchanged. */
+    private fun createArchiveForm(subtitle:String,form:LinearLayout,onSubmit:(Dialog)->Unit):Dialog{
+        val dialog=Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val panel=column().apply{background=shape(surface,24,line);setPadding(dp(18),dp(18),dp(18),dp(14));isFocusableInTouchMode=true}
+        panel.addView(text("Create archive",21f,ink,true))
+        panel.addView(text(subtitle,13f,muted).apply{
+            maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.MIDDLE;setPadding(0,dp(4),0,dp(8))
+        })
+        val body=object:ScrollView(this){
+            override fun onMeasure(w:Int,h:Int){
+                val cap=(resources.displayMetrics.heightPixels*.56f).toInt()
+                val available=View.MeasureSpec.getSize(h)
+                super.onMeasure(w,View.MeasureSpec.makeMeasureSpec(if(available>0)minOf(cap,available) else cap,View.MeasureSpec.AT_MOST))
+            }
+        }.apply{isFillViewport=false;clipToPadding=false;isVerticalScrollBarEnabled=false;addView(form)}
+        panel.addView(body,LinearLayout.LayoutParams(-1,-2))
+        val buttons=row().apply{setPadding(0,dp(14),0,0)}
+        buttons.addView(button("Cancel"){dialog.dismiss()}.apply{background=shape(surface,14)},LinearLayout.LayoutParams(0,dp(48),1f).apply{marginEnd=dp(8)})
+        buttons.addView(button("Compress",true){onSubmit(dialog)}.apply{background=shape(accent,14)},LinearLayout.LayoutParams(0,dp(48),2f))
+        panel.addView(buttons)
+        dialog.setContentView(panel)
+        dialog.window?.apply{
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT));addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);setDimAmount(.46f)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            setWindowAnimations(0);requestFastDisplay(this,null)
+        }
+        dialog.show();dialog.window?.setLayout((resources.displayMetrics.widthPixels-dp(32)).coerceAtMost(dp(420)),-2)
+        panel.requestFocus();motion.enter(panel,yDp=6f,duration=150L,complex=false)
+        dialog.setOnDismissListener{if(folderTarget!=null&&folderTarget?.isAttachedToWindow==false)folderTarget=null}
+        return dialog
+    }
     private fun compress(files:List<Item>){
         if(files.isEmpty()||!localArchive())return
         val single=files.singleOrNull()
@@ -944,16 +1011,54 @@ class MainActivity : Activity() {
         fun defaultName(f:ArchiveFormat)=ArchiveFormat.defaultName(single?.name,single?.directory==true,f)
         val name=archiveField(defaultName(chosen),"Archive filename")
         formLabel(form,"Archive filename",name)
-        val dest=destinationField(form,single?.let{File(it.path).parent}?:current)
+        val dest=archiveField(single?.let{File(it.path).parent}?:current,"Destination folder")
+        val destinationRow=row()
+        destinationRow.addView(dest,LinearLayout.LayoutParams(0,-2,1f))
+        if(!elevated&&isGranted()){
+            destinationRow.addView(button("Browse"){folderTarget=dest;startActivityForResult(PickerContract.internalFolder(this,dest.text.toString()),103)}.apply{
+                contentDescription="Choose destination folder";background=shape(accentSoft,12)
+            },LinearLayout.LayoutParams(-2,dp(48)).apply{marginStart=dp(8)})
+        }
+        formLabel(form,"Save to",destinationRow)
         val format=archiveSpinner(formats.map{it.label});format.contentDescription="Archive format"
-        formLabel(form,"Format",format)
-        val detail=text(chosen.description,12f,muted).apply{setPadding(0,dp(6),0,0)};form.addView(detail)
         val level=archiveSpinner(chosen.levels.map{it.first});level.contentDescription="Compression level"
         level.setSelection(chosen.levels.indexOfFirst{it.first=="Balanced"}.coerceAtLeast(0))
-        formLabel(form,"Compression level",level)
-        val (password,passwordHint)=passwordField(form)
-        passwordHint.text="Optional · AES-256 content encryption"
-        val encryptionInfo=text("File names are not encrypted.",12f,muted);form.addView(encryptionInfo)
+        val controls=row().apply{gravity=Gravity.TOP}
+        controls.addView(column().apply{formLabel(this,"Format",format)},LinearLayout.LayoutParams(0,-2,1f).apply{marginEnd=dp(8)})
+        controls.addView(column().apply{formLabel(this,"Compression",level)},LinearLayout.LayoutParams(0,-2,1f))
+        form.addView(controls)
+        val detail=text(chosen.description,12f,muted).apply{setPadding(0,dp(5),0,dp(2))};form.addView(detail)
+        val password=archiveField("","Password",true)
+        val passwordBox=column().apply{visibility=View.GONE}
+        val passwordRow=row()
+        passwordRow.addView(password,LinearLayout.LayoutParams(0,-2,1f))
+        var reveal=false
+        val visibility=button("Show"){}.apply{contentDescription="Show password";background=shape(accentSoft,12)}
+        visibility.setOnClickListener{
+            reveal=!reveal
+            password.transformationMethod=if(reveal)android.text.method.HideReturnsTransformationMethod.getInstance() else android.text.method.PasswordTransformationMethod.getInstance()
+            password.setSelection(password.text.length);visibility.text=if(reveal)"Hide" else "Show";visibility.contentDescription=if(reveal)"Hide password" else "Show password"
+        }
+        passwordRow.addView(visibility,LinearLayout.LayoutParams(-2,dp(48)).apply{marginStart=dp(8)})
+        passwordBox.addView(passwordRow)
+        val passwordHint=text("AES-256 content encryption",12f,muted).apply{setPadding(0,dp(6),0,dp(2))}
+        val encryptionInfo=text("File names are not encrypted.",12f,muted)
+        passwordBox.addView(passwordHint);passwordBox.addView(encryptionInfo)
+        val protection=text("Add password  +",14f,accent,true).apply{gravity=Gravity.CENTER_VERTICAL;minHeight=dp(48);foreground=motion.feedback(accent,12f);setPadding(dp(4),0,dp(4),0)}
+        fun updateProtection(expanded:Boolean){
+            passwordBox.visibility=if(expanded)View.VISIBLE else View.GONE
+            protection.text=when{expanded->"Password protection  −";password.text.isNotEmpty()->"Password set  +";!chosen.encrypted->"Password unavailable for "+chosen.label;else->"Add password  +"}
+            protection.isEnabled=chosen.encrypted||password.text.isNotEmpty()||expanded
+            protection.alpha=if(protection.isEnabled)1f else .65f
+        }
+        protection.setOnClickListener{
+            val expanded=passwordBox.visibility!=View.VISIBLE
+            if(!expanded&&reveal){reveal=false;password.transformationMethod=android.text.method.PasswordTransformationMethod.getInstance();visibility.text="Show";visibility.contentDescription="Show password"}
+            updateProtection(expanded)
+        }
+        form.addView(protection,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(5)})
+        form.addView(passwordBox)
+        updateProtection(false)
         format.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
             override fun onNothingSelected(parent:AdapterView<*>?){}
             override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
@@ -965,21 +1070,22 @@ class MainActivity : Activity() {
                 val options=next.levels
                 level.adapter=archiveSpinner(options.map{it.first}).adapter
                 level.setSelection(options.indexOfFirst{it.first=="Balanced"}.coerceAtLeast(0));level.isEnabled=options.size>1
-                passwordHint.text=if(next.encrypted)"Optional · AES-256 content encryption" else "This format does not support passwords."
+                passwordHint.text=if(next.encrypted)"AES-256 content encryption" else "This format does not support passwords."
                 encryptionInfo.visibility=if(next.encrypted)View.VISIBLE else View.GONE
                 encryptionInfo.text=if(next==ArchiveFormat.SEVEN_Z)"With a password, 7z also encrypts file names." else "File names are not encrypted."
                 // Never silently discard a previously entered password.
                 password.isEnabled=next.encrypted||password.text.isNotEmpty()
                 if(!next.encrypted&&password.text.isNotEmpty())password.error="Clear password or choose ZIP / 7z."
                 else password.error=null
+                updateProtection(if(!next.encrypted)password.text.isNotEmpty() else passwordBox.visibility==View.VISIBLE)
             }
         }
-        archiveForm("Create archive",if(single!=null)single.name else "${files.size} selected items",form,"Compress"){dialog->
+        createArchiveForm(if(single!=null)single.name else "${files.size} selected items",form){dialog->
             val value=name.text.toString().trim();val destination=dest.text.toString().trim()
-            if(value.isEmpty()||value.contains('/')||value.contains('\\')||value=="."||value==".."){name.error="Enter a valid filename";return@archiveForm}
-            if(destination.isEmpty()||!destination.startsWith("/")){dest.error="Enter an absolute folder path";return@archiveForm}
+            if(value.isEmpty()||value.contains('/')||value.contains('\\')||value=="."||value==".."){name.error="Enter a valid filename";return@createArchiveForm}
+            if(destination.isEmpty()||!destination.startsWith("/")){dest.error="Enter an absolute folder path";return@createArchiveForm}
             val selectedFormat=formats[format.selectedItemPosition];val pass=password.text.toString()
-            if(pass.isNotEmpty()&&!selectedFormat.encrypted){password.error="Clear password or choose ZIP / 7z";return@archiveForm}
+            if(pass.isNotEmpty()&&!selectedFormat.encrypted){updateProtection(true);password.error="Clear password or choose ZIP / 7z";return@createArchiveForm}
             val out=selectedFormat.outputName(value)
             val compressionLevel=selectedFormat.levels[level.selectedItemPosition.coerceIn(0,selectedFormat.levels.lastIndex)].second
             val req=request("archive_create","path" to destination,"name" to out,"paths" to JSONArray(files.map{it.path}),"password" to pass,"level" to compressionLevel)
