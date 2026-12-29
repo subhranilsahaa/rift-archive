@@ -50,7 +50,12 @@ pub(super) fn search_tree(v:&Value,elevated:bool)->Result<Value>{
     if v["indexed"].as_bool().unwrap_or(false){
         let cancel=std::sync::atomic::AtomicBool::new(false);
         let search_index::SearchResult{rows,truncated,indexing,scanned}=search_index::query(v,elevated,&cancel)?;
-        let mut result=file_page(rows,v);result["truncated"]=json!(truncated);result["indexing"]=json!(indexing);result["scanned"]=json!(scanned);return Ok(result);
+        let mut result=if matches!(optional(v,"sort"),""|"name"){
+            let total=rows.len();let offset=v["offset"].as_u64().unwrap_or(0).min(total as u64) as usize;
+            let (page,next)=search_index::materialize_page(&rows,offset,PAGE,&cancel)?;
+            json!({"items":page.into_iter().map(FileRow::into_json).collect::<Vec<_>>(),"total":total,"next_offset":next})
+        }else{file_page(rows.iter().filter_map(|r|r.hydrate()).collect(),v)};
+        result["truncated"]=json!(truncated);result["indexing"]=json!(indexing);result["scanned"]=json!(scanned);return Ok(result);
     }
 
     let base=required_path(v,"path",elevated)?;

@@ -15,9 +15,13 @@ struct Session {
     generation:u64,
     cancelled:Arc<AtomicBool>,
     last:Instant,
-    snapshot:Option<Snapshot>,
+    snapshot:Option<Arc<Snapshot>>,
 }
-struct Snapshot {rows:Vec<FileRow>, truncated:bool, indexing:bool, scanned:usize, options:Value}
+enum SnapshotRows { Files(Vec<FileRow>), Indexed(Vec<search_index::SharedRow>) }
+impl SnapshotRows {
+    fn len(&self)->usize{match self{Self::Files(rows)=>rows.len(),Self::Indexed(rows)=>rows.len()}}
+}
+struct Snapshot {rows:SnapshotRows, truncated:bool, indexing:bool, scanned:usize, options:Value}
 static SESSIONS:OnceLock<Mutex<HashMap<String,Session>>>=OnceLock::new();
 fn store()->&'static Mutex<HashMap<String,Session>>{SESSIONS.get_or_init(||Mutex::new(HashMap::new()))}
 fn session_id(v:&Value)->Result<&str>{
@@ -71,22 +75,23 @@ fn permitted_mime<'a>(name:&str,v:&'a Value)->&'a str{
     if common!="application/octet-stream"{common}
     else{v["extensions"].get(ext(name).to_ascii_lowercase()).and_then(Value::as_str).unwrap_or(common)}
 }
-fn matching(row:&FileRow,v:&Value)->bool{
-    if row.directory{return !v["recursive"].as_bool().unwrap_or(false)||v["folders_only"].as_bool().unwrap_or(false)||v["include_dirs"].as_bool().unwrap_or(false);}
+fn matching_path(name:&str,path:&Path,directory:bool,v:&Value)->bool{
+    if directory{return !v["recursive"].as_bool().unwrap_or(false)||v["folders_only"].as_bool().unwrap_or(false)||v["include_dirs"].as_bool().unwrap_or(false);}
     if v["folders_only"].as_bool().unwrap_or(false){return false;}
     let all=v["mime_types"].as_array().map(|a|a.iter().any(|v|v=="*/*")).unwrap_or(true);
     if all&&matches!(optional(v,"category"),""|"recent"){return true;}
-    let t=permitted_mime(&row.name,v);
+    let t=permitted_mime(name,v);
     if let Some(filters)=v["mime_types"].as_array(){
         if !all&&(filters.is_empty()||!filters.iter().any(|f|f.as_str().is_some_and(|f|matches_mime(t,f)))){return false;}
     }
     match optional(v,"category"){
         "images"=>t.starts_with("image/"),"video"=>t.starts_with("video/"),"audio"=>t.starts_with("audio/"),
         "documents"=>t.starts_with("text/")||matches!(t,"application/pdf"|"application/json"|"application/rtf"|"application/msword"|"application/vnd.ms-excel"|"application/vnd.ms-powerpoint"|"application/epub+zip")||t.starts_with("application/vnd.openxmlformats")||t.starts_with("application/vnd.oasis"),
-        "archives"=>archive_format(&row.path).is_ok(),
+        "archives"=>archive_format(path).is_ok(),
         _=>true,
     }
 }
+fn matching(row:&FileRow,v:&Value)->bool{matching_path(&row.name,&row.path,row.directory,v)}
 fn root_path(v:&Value)->Result<PathBuf>{required_path(v,"root",false)}
 fn scoped(p:&Path,root:&Path)->Result<PathBuf>{
     let checked_path=checked(p,false)?;
@@ -107,8 +112,16 @@ fn sorted(rows:&mut [FileRow],v:&Value){
 fn row_json(r:&FileRow,v:&Value)->Value{
     json!({"name":r.name,"path":r.path.to_string_lossy(),"directory":r.directory,"size":r.size,"modified":r.modified,"added":r.added,"mime":if r.directory{"vnd.android.document/directory"}else{permitted_mime(&r.name,v)}})
 }
-fn result(s:&Snapshot,offset:usize)->Value{
-    json!({"items":s.rows.iter().skip(offset).take(PICK_PAGE).map(|r|row_json(r,&s.options)).collect::<Vec<_>>(),"total":s.rows.len(),"truncated":s.truncated,"indexing":s.indexing,"scanned":s.scanned})
+fn result(s:&Snapshot,offset:usize,cancel:&AtomicBool)->Result<Value>{
+    let offset=offset.min(s.rows.len());
+    let (items,next)=match &s.rows{
+        SnapshotRows::Files(rows)=>(rows.iter().skip(offset).take(PICK_PAGE).map(|r|row_json(r,&s.options)).collect::<Vec<_>>(),offset.saturating_add(PICK_PAGE).min(rows.len())),
+        SnapshotRows::Indexed(rows)=>{
+            let (page,next)=search_index::materialize_page(rows,offset,PICK_PAGE,cancel)?;
+            (page.iter().map(|r|row_json(r,&s.options)).collect(),next)
+        }
+    };
+    Ok(json!({"items":items,"total":s.rows.len(),"next_offset":next,"truncated":s.truncated,"indexing":s.indexing,"scanned":s.scanned}))
 }
 fn scan_one(v:&Value,cancel:&AtomicBool,remaining:&mut usize)->Result<Snapshot>{
     let root=root_path(v)?;
@@ -144,13 +157,26 @@ fn scan_one(v:&Value,cancel:&AtomicBool,remaining:&mut usize)->Result<Snapshot>{
         }
     }
     sorted(&mut rows,v);
-    let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}Ok(Snapshot{rows,truncated,indexing:false,scanned:0,options})
+    let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}Ok(Snapshot{rows:SnapshotRows::Files(rows),truncated,indexing:false,scanned:0,options})
 }
 fn scan(v:&Value,cancel:&AtomicBool)->Result<Snapshot>{
     if v["indexed"].as_bool().unwrap_or(false){
         let search_index::SearchResult{mut rows,truncated,indexing,scanned}=search_index::query(v,false,cancel)?;
-        rows.retain(|row|matching(row,v));
-        if !matches!(optional(v,"sort"),""|"name")||v["descending"].as_bool().unwrap_or(false){sorted(&mut rows,v);}
+        rows.retain(|row|matching_path(&row.name,&row.path,row.directory,v));
+        let rows=if matches!(optional(v,"sort"),""|"name"){
+            if v["descending"].as_bool().unwrap_or(false){
+                rows.sort_unstable_by(|a,b|b.directory.cmp(&a.directory).then_with(||b.sort_name.cmp(&a.sort_name)).then_with(||a.path.cmp(&b.path)));
+            }
+            SnapshotRows::Indexed(rows)
+        }else{
+            let mut hydrated=Vec::new();
+            for row in rows{
+                if cancel.load(Ordering::Relaxed){return Err(invalid("Search cancelled"));}
+                if let Some(row)=row.hydrate(){hydrated.push(row);}
+            }
+            sorted(&mut hydrated,v);
+            SnapshotRows::Files(hydrated)
+        };
         let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}
         return Ok(Snapshot{rows,truncated,indexing,scanned,options});
     }
@@ -162,13 +188,13 @@ fn scan(v:&Value,cancel:&AtomicBool)->Result<Snapshot>{
             if budget==0{truncated=true;break;}
             let mut request=v.clone();request["root"]=root.clone();request["path"]=root.clone();
             match scan_one(&request,cancel,&mut budget){
-                Ok(s)=>{combined.extend(s.rows);truncated|=s.truncated;successes+=1;},
+                Ok(s)=>{if let SnapshotRows::Files(rows)=s.rows{combined.extend(rows);truncated|=s.truncated;successes+=1;}},
                 Err(e)=>{if cancel.load(Ordering::Relaxed){return Err(e);}truncated=true;}
             }
         }
         if successes==0{return Err(invalid("No accessible storage volumes"));}
         sorted(&mut combined,v);
-        let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}Ok(Snapshot{rows:combined,truncated,indexing:false,scanned:0,options})
+        let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}Ok(Snapshot{rows:SnapshotRows::Files(combined),truncated,indexing:false,scanned:0,options})
     }else{scan_one(v,cancel,&mut budget)}
 }
 pub(super) fn dispatch(v:&Value,elevated:bool)->Result<Value>{
@@ -185,19 +211,24 @@ pub(super) fn dispatch(v:&Value,elevated:bool)->Result<Value>{
                 if sessions.len()>=MAX_SESSIONS{if let Some(key)=sessions.iter().min_by_key(|(_,s)|s.last).map(|(k,_)|k.clone()){if let Some(s)=sessions.remove(&key){s.cancelled.store(true,Ordering::Relaxed);}}}
                 sessions.insert(id.clone(),Session{generation:gen,cancelled:cancel.clone(),last:Instant::now(),snapshot:None});
             }
-            let snapshot=scan(v,&cancel)?;
+            let snapshot=Arc::new(scan(v,&cancel)?);
+            let output=result(&snapshot,0,&cancel)?;
             let mut sessions=store().lock().map_err(|_|invalid("Picker unavailable"))?;
             let s=sessions.get_mut(&id).filter(|s|s.generation==gen&&!cancel.load(Ordering::Relaxed)).ok_or_else(||invalid("Stale picker request"))?;
-            let output=result(&snapshot,0);
             s.snapshot=Some(snapshot);s.last=Instant::now();
             Ok(output)
         },
         "picker_page"=>{
             let id=session_id(v)?;let gen=generation(v)?;
-            let mut sessions=store().lock().map_err(|_|invalid("Picker unavailable"))?;
-            let s=sessions.get_mut(id).filter(|s|s.generation==gen&&s.last.elapsed()<TTL&&!s.cancelled.load(Ordering::Relaxed)).ok_or_else(||invalid("Picker listing expired; refresh"))?;
-            let snapshot=s.snapshot.as_ref().ok_or_else(||invalid("Picker listing not ready"))?;
-            let output=result(snapshot,v["offset"].as_u64().unwrap_or(0).min(150_000) as usize);s.last=Instant::now();Ok(output)
+            let (snapshot,cancel)={
+                let mut sessions=store().lock().map_err(|_|invalid("Picker unavailable"))?;
+                let s=sessions.get_mut(id).filter(|s|s.generation==gen&&s.last.elapsed()<TTL&&!s.cancelled.load(Ordering::Relaxed)).ok_or_else(||invalid("Picker listing expired; refresh"))?;
+                let snapshot=s.snapshot.as_ref().ok_or_else(||invalid("Picker listing not ready"))?.clone();
+                s.last=Instant::now();(snapshot,s.cancelled.clone())
+            };
+            let output=result(&snapshot,v["offset"].as_u64().unwrap_or(0).min(150_000) as usize,&cancel)?;
+            if cancel.load(Ordering::Relaxed){return Err(invalid("Stale picker request"));}
+            Ok(output)
         },
         "picker_cancel"=>{
             let id=session_id(v)?;let gen=generation(v)?;

@@ -55,6 +55,7 @@ class MainActivity : Activity() {
     private var searchBusy=false
     private var searchAll=true
     private var searchOffset=0
+    private var listingOffset=0
     private var searchIndexing=false
     private var searchScanned=0
     private val searchHandler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -233,7 +234,7 @@ class MainActivity : Activity() {
                     if(query!=value){
                         query=value;selected.clear();cancelSearch();motion.reset(list);motion.reset(emptyView)
                         if(archive==null&&value.isNotBlank()){items.clear();total=0;this@MainActivity.error="";search.error=null;searchBusy=true;renderList()}
-                        updateHeader();updateFab();searchHandler.postDelayed(searchDebounce,65)
+                        updateHeader();updateFab();searchHandler.postDelayed(searchDebounce,SearchTiming.debounce(searchConstrained()))
                     }
                 }
                 override fun afterTextChanged(s:Editable?){}
@@ -418,9 +419,9 @@ class MainActivity : Activity() {
                     searchIndexing=result.optBoolean("indexing");searchScanned=result.optInt("scanned")
                     val nextTotal=result.getInt("total");val changed=!partial||nextTotal!=total||wasIndexing!=searchIndexing||found!=items
                     if(!more){items.clear();searchOffset=0}
-                    items.addAll(found);searchOffset+=array.length();total=nextTotal;truncated=result.optBoolean("truncated");searchBusy=false;searchJob=null;error=""
+                    items.addAll(found);searchOffset=result.optInt("next_offset",searchOffset+array.length());total=if(!searchIndexing&&searchOffset>=nextTotal)items.size else nextTotal;truncated=result.optBoolean("truncated");searchBusy=false;searchJob=null;error=""
                     if(changed){renderList();if(!more&&!partial)list.setSelection(0) else if(partial&&anchor!=null){val pos=items.indexOfFirst{it.path==anchor};if(pos>=0){if(list is ListView)(list as ListView).setSelectionFromTop(pos,top) else list.setSelection(pos)}}}
-                    if(searchIndexing){if(items.isEmpty())emptyView.text="Scanning storage…\n$searchScanned entries checked";searchHandler.postDelayed(searchPoll,if(items.isEmpty())220 else 420)}
+                    if(searchIndexing){if(items.isEmpty())emptyView.text="Scanning storage…\n$searchScanned entries checked";searchHandler.postDelayed(searchPoll,SearchTiming.poll(items.isEmpty(),searchScanned,searchConstrained()))}
                 }
             }catch(e:Exception){runOnUiThread{if(searchSerial.get()==gen&&!isFinishing&&!isDestroyed){searchBusy=false;searchIndexing=false;searchJob=null;error=e.message?:"Search failed";renderList()}}}
         }
@@ -438,19 +439,20 @@ class MainActivity : Activity() {
         if(busy){pendingRefresh=true;return}
         val a=archive;val requestedPath=current;val requestedMode=elevated;val prefix=a?.prefix;val requestedCategory=category;val requestedQuery=query
         val place=MotionPlace("$requestedMode|$requestedCategory|$recursive|$requestedPath|${a?.working}|$prefix",if(a==null)requestedPath else a.working+"/"+prefix.orEmpty())
-        if(!more){motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;truncated=false;error="";renderList()}
+        if(!more){motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error="";renderList()}
         updateHeader()
         val localRecent=a==null&&category=="recent"&&!elevated
         val req=when{
-            a!=null->request("archive_browse","path" to a.working,"prefix" to a.prefix,"password" to a.password,"query" to query,"sort" to sort,"offset" to if(more)items.size else 0)
-            localRecent&&more->request("picker_page","session" to recentSession,"generation" to recentGeneration,"offset" to items.size)
+            a!=null->request("archive_browse","path" to a.working,"prefix" to a.prefix,"password" to a.password,"query" to query,"sort" to sort,"offset" to if(more)listingOffset else 0)
+            localRecent&&more->request("picker_page","session" to recentSession,"generation" to recentGeneration,"offset" to listingOffset)
             localRecent->request("picker_begin","root" to root,"path" to root,"roots" to JSONArray(storageVolumes()),"session" to recentSession,"generation" to ++recentGeneration,"query" to query,"hidden" to hidden,"recursive" to true,"category" to "recent","sort" to "recent","descending" to true,"mime_types" to JSONArray(listOf("*/*")))
-            else->request(if(recursive||category.isNotEmpty())"search_tree" else "list","path" to current,"category" to category,"query" to query,"hidden" to hidden,"sort" to sort,"offset" to if(more)items.size else 0)
+            else->request(if(recursive||category.isNotEmpty())"search_tree" else "list","path" to current,"category" to category,"query" to query,"hidden" to hidden,"sort" to sort,"offset" to if(more)listingOffset else 0)
         }
         task("Loading files",false,{if(requestedCategory=="recent"&&!more&&!requestedMode)req.put("added_dates",RecentDates.read(this));execute(req,if(a!=null)false else requestedMode)},{d->
             if(current!=requestedPath||elevated!=requestedMode||archive!==a||a?.prefix!=prefix||category!=requestedCategory||query!=requestedQuery){if(query.isBlank()||archive!=null)load();return@task}
             val array=d.getJSONArray("items");for(i in 0 until array.length())items.add(Item.from(array.getJSONObject(i)))
-            total=d.getInt("total");truncated=d.optBoolean("truncated");error="";renderList()
+            val previousOffset=listingOffset;listingOffset=d.optInt("next_offset",listingOffset+array.length());val reported=d.getInt("total");total=if(listingOffset>=reported||(array.length()==0&&listingOffset<=previousOffset))items.size else reported;truncated=d.optBoolean("truncated");error="";renderList()
+            if(array.length()==0&&listingOffset>previousOffset&&listingOffset<total)list.post{if(!busy&&current==requestedPath&&query==requestedQuery&&archive===a)load(true)}
             if(!more){
                 list.setSelection(0)
                 if(requestedQuery.isBlank()){
@@ -622,7 +624,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.3").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.4").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()

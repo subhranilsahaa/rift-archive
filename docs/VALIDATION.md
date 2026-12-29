@@ -51,3 +51,8 @@
 - No connected physical device; Android runtime performance, UI and Shizuku binding have not been retested on-device.
 - Both Android NDK 27.2 release builds succeeded. Stripped ARM64 library: 2,806,992 → 2,684,592 bytes (−4.36%); x86_64: 3,195,248 → 3,068,944 bytes (−3.95%). Both preserve all four JNI exports and 16 KiB ELF load-segment alignment.
 - SDK-only signed APK build succeeded for 0.3.3 (version code 6); signature v2/v3 and ZIP alignment verified, same signing certificate as 0.3.2. APK contains both rebuilt native libraries (byte-for-byte verification), 4,170,862 bytes vs 4,252,782 bytes (1.93% smaller).
+
+## v0.3.4 indexing update
+- 14 native tests passed with APK and RAR fixtures, 18 search timing assertions and 58 motion assertions passed.
+- Added coverage for lazy metadata, paging offsets, stale candidates, Unicode, MIME filters and sort order.
+- ARM64 and x86_64 native release builds and locally signed Android APK succeeded; no connected Android device. See [PERFORMANCE.md](PERFORMANCE.md#v034-lazy-metadata-and-indexed-paging) for paired benchmarks and the broad progressive-search regression.

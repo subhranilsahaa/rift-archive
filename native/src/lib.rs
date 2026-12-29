@@ -109,27 +109,52 @@ impl FileRow {
         json!({"name":self.name,"path":self.path.to_string_lossy(),"directory":self.directory,"link":self.link,"size":self.size,"modified":self.modified,"added":self.added})
     }
 }
-fn file_page(mut rows:Vec<FileRow>,v:&Value)->Value {
-    let order=optional(v,"sort");
-    rows.sort_unstable_by(|a,b|b.directory.cmp(&a.directory)
-        .then_with(||match order{"size"=>b.size.cmp(&a.size),"date"=>b.modified.cmp(&a.modified),"recent"=>b.added.cmp(&a.added),_=>std::cmp::Ordering::Equal})
-        .then_with(||a.sort_name.cmp(&b.sort_name)).then_with(||a.path.cmp(&b.path)));
-    let total=rows.len();let offset=(v["offset"].as_u64().unwrap_or(0) as usize).min(total);
-    json!({"items":rows.into_iter().skip(offset).take(PAGE).map(FileRow::into_json).collect::<Vec<_>>(),"total":total})
+fn file_page(rows:Vec<FileRow>,v:&Value)->Value {
+    file_page_with_metadata(rows,v,false)
 }
-fn list(p:&Path,v:&Value)->Result<Value> {
+fn file_page_with_metadata(mut rows:Vec<FileRow>,v:&Value,lazy:bool)->Value {
+    let order=optional(v,"sort");
+    let compare=|a:&FileRow,b:&FileRow|b.directory.cmp(&a.directory)
+        .then_with(||match order{"size"=>b.size.cmp(&a.size),"date"=>b.modified.cmp(&a.modified),"recent"=>b.added.cmp(&a.added),_=>std::cmp::Ordering::Equal})
+        .then_with(||a.sort_name.cmp(&b.sort_name)).then_with(||a.path.cmp(&b.path));
+    let total=rows.len();let offset=(v["offset"].as_u64().unwrap_or(0) as usize).min(total);
+    // Partition around the requested window, then sort only that page. The
+    // comparator is a total order so consecutive pages match a full sort.
+    let end=offset.saturating_add(PAGE).min(total);
+    if offset<end{
+        if offset>0{rows.select_nth_unstable_by(offset,&compare);}
+        if end<total{rows[offset..].select_nth_unstable_by(end-offset,&compare);}
+        rows[offset..end].sort_unstable_by(compare);
+    }
+    let items=rows.into_iter().skip(offset).take(end-offset).filter_map(|mut row|{
+        if lazy{
+            let m=fs::symlink_metadata(&row.path).ok()?;
+            if m.is_dir()!=row.directory||m.file_type().is_symlink()!=row.link{return None;}
+            row.modified=m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_secs()).unwrap_or(0);
+            row.added=row.modified;row.size=m.len();
+        }
+        Some(row.into_json())
+    }).collect::<Vec<_>>();
+    json!({"items":items,"total":total,"next_offset":end})
+}
+fn list(p:&Path,v:&Value,elevated:bool)->Result<Value> {
     let query=optional(v,"query").to_lowercase();
     let hidden=v["hidden"].as_bool().unwrap_or(false);
+    let lazy=!elevated&&matches!(optional(v,"sort"),""|"name");
     let mut rows=Vec::new();
     for e in fs::read_dir(p)? {
         let e=e?;
         let name=e.file_name().to_string_lossy().into_owned();
-        if (!hidden&&name.starts_with('.'))||(!query.is_empty()&&!name.to_lowercase().contains(&query)){continue;}
+        if !hidden&&name.starts_with('.') {continue;}
+        let sort_name=name.to_lowercase();
+        if !query.is_empty()&&!sort_name.contains(&query){continue;}
         let path=e.path();
-        if let Ok(m)=fs::symlink_metadata(&path){rows.push(FileRow::from_metadata(path,name,&m));}
+        if lazy{
+            if let Ok(kind)=e.file_type(){rows.push(FileRow{path,name,sort_name,directory:kind.is_dir(),link:kind.is_symlink(),size:0,modified:0,added:0});}
+        }else if let Ok(m)=fs::symlink_metadata(&path){rows.push(FileRow::from_metadata(path,name,&m));}
         if rows.len()>=MAX_ENTRIES{return Err(invalid("Folder has too many entries; use search"));}
     }
-    Ok(file_page(rows,v))
+    Ok(file_page_with_metadata(rows,v,lazy))
 }
 fn page(rows: Vec<Value>, v:&Value) -> Value {
     let total = rows.len();
@@ -452,7 +477,7 @@ fn execute(v:&Value,elevated:bool)->Result<Value> {
         "split"=>advanced::split(v,elevated),
         "join"=>advanced::join(v,elevated),
         "read_text"|"write_text"=>advanced::text_file(v,elevated),
-        "list"=>list(&required_path(v,"path",elevated)?,v),
+        "list"=>list(&required_path(v,"path",elevated)?,v,elevated),
         "stat"=>{let p=required_path(v,"path",elevated)?;Ok(info(&p,&fs::metadata(&p)?))},
         "open"=>{let p=required_path(v,"path",elevated)?;if !p.is_file(){return Err(invalid("Select a file"));}Ok(json!({"path":p}))},
         "mkdir"|"touch"=>{

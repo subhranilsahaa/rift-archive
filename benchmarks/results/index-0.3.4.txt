@@ -1,0 +1,48 @@
+=== old round 1 ===
+Rust,10000,median=38.922,p95=182.835
+Selective 50k, 500 matches
+Rust cold index + query: median=194.473,p95=685.624
+Rust warm indexed query: median=0.725,p95=2.633
+Rust cold progressive response (may be partial): median=0.281,p95=0.830
+Rust cold first matching result (5ms polling): median=55.691,p95=104.558
+Broad 10k, all matches
+Rust cold index + query: median=40.683,p95=78.546
+Rust warm indexed query: median=3.556,p95=9.477
+Rust cold progressive response (may be partial): median=1.179,p95=2.036
+Rust cold first matching result (5ms polling): median=9.098,p95=11.413
+=== new round 1 ===
+Rust,10000,median=5.344,p95=10.097
+Selective 50k, 500 matches
+Rust cold index + query: median=68.013,p95=101.434
+Rust warm indexed query: median=0.591,p95=1.044
+Rust cold progressive response (may be partial): median=0.331,p95=0.763
+Rust cold first matching result (5ms polling): median=16.771,p95=23.254
+Broad 10k, all matches
+Rust cold index + query: median=26.701,p95=44.628
+Rust warm indexed query: median=2.018,p95=10.638
+Rust cold progressive response (may be partial): median=4.388,p95=10.847
+Rust cold first matching result (5ms polling): median=20.531,p95=31.224
+=== new round 2 ===
+Rust,10000,median=7.077,p95=10.188
+Selective 50k, 500 matches
+Rust cold index + query: median=76.515,p95=156.369
+Rust warm indexed query: median=0.729,p95=1.472
+Rust cold progressive response (may be partial): median=0.382,p95=1.043
+Rust cold first matching result (5ms polling): median=17.580,p95=34.494
+Broad 10k, all matches
+Rust cold index + query: median=31.749,p95=77.317
+Rust warm indexed query: median=2.432,p95=10.423
+Rust cold progressive response (may be partial): median=5.360,p95=13.198
+Rust cold first matching result (5ms polling): median=23.815,p95=44.888
+=== old round 2 ===
+Rust,10000,median=26.699,p95=31.741
+Selective 50k, 500 matches
+Rust cold index + query: median=177.846,p95=226.836
+Rust warm indexed query: median=0.768,p95=1.906
+Rust cold progressive response (may be partial): median=0.307,p95=0.549
+Rust cold first matching result (5ms polling): median=49.280,p95=78.833
+Broad 10k, all matches
+Rust cold index + query: median=43.365,p95=58.869
+Rust warm indexed query: median=4.721,p95=8.227
+Rust cold progressive response (may be partial): median=1.069,p95=6.336
+Rust cold first matching result (5ms polling): median=9.627,p95=15.464

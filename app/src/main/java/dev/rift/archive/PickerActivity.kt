@@ -200,7 +200,7 @@ class PickerActivity:Activity(){
             setOnEditorActionListener{_,_,_->handler.removeCallbacks(searchRun);clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken,0);reload();true}
             addTextChangedListener(object:TextWatcher{
                 override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
-                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(!suppressSearch){handler.removeCallbacks(searchRun);cancelWork();lastQuery=s?.toString().orEmpty();motion.reset(list);motion.reset(empty);busy=true;rows.clear();total=0;refreshRows();handler.postDelayed(searchRun,65)}}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(!suppressSearch){handler.removeCallbacks(searchRun);cancelWork();lastQuery=s?.toString().orEmpty();motion.reset(list);motion.reset(empty);busy=true;rows.clear();total=0;refreshRows();handler.postDelayed(searchRun,SearchTiming.debounce(searchConstrained()))}}
                 override fun afterTextChanged(s:Editable?){}
             })
         }
@@ -338,20 +338,20 @@ class PickerActivity:Activity(){
                     if(!searching&&(isRecent||order=="recent"))req.put("added_dates",RecentDates.read(this,cancellation))
                     if(serial.get()!=gen)return@submit
                     val data=native(req)
-                    result=jsonEntries(data,scanVolumes);count=data.getInt("total");limit=data.optBoolean("truncated");offset=data.getJSONArray("items").length();moreIndex=data.optBoolean("indexing");checked=data.optInt("scanned")
+                    result=jsonEntries(data,scanVolumes);count=data.getInt("total");limit=data.optBoolean("truncated");offset=data.optInt("next_offset",data.getJSONArray("items").length());moreIndex=data.optBoolean("indexing");checked=data.optInt("scanned")
                 }
                 if(serial.get()!=gen)return@submit
                 runOnUiThread{
                     if(serial.get()!=gen||isDestroyed||isFinishing)return@runOnUiThread
                     val pos=list.firstVisiblePosition;val anchor=rows.getOrNull(pos)?.id;val top=list.getChildAt(0)?.top?:0
                     val changed=!partial||rows!=result||total!=count||indexing!=moreIndex
-                    cloudPage=cache;nativeOffset=offset;rows.clear();rows.addAll(result);total=count;truncated=limit;busy=false;indexing=moreIndex;scanned=checked
+                    cloudPage=cache;nativeOffset=offset;rows.clear();rows.addAll(result);total=if(t==null&&!moreIndex&&offset>=count)rows.size else count;truncated=limit;busy=false;indexing=moreIndex;scanned=checked
                     if(changed){refreshRows();if(partial&&anchor!=null){val at=rows.indexOfFirst{it.id==anchor};if(at>=0){if(list is ListView)(list as ListView).setSelectionFromTop(at,top) else list.setSelection(at)}}}
                     if(!partial&&q.isBlank()){
                         val previous=presentedPlace;presentedPlace=place
                         if(previous!=null&&previous.key!=place.key)motion.folder(if(rows.isEmpty())empty else list,MotionPolicy.direction(previous.path,place.path))
                     }
-                    if(indexing){if(rows.isEmpty())empty.text="Scanning storage…\n$scanned entries checked";handler.postDelayed(indexPoll,if(rows.isEmpty())220 else 420)}
+                    if(indexing){if(rows.isEmpty())empty.text="Scanning storage…\n$scanned entries checked";handler.postDelayed(indexPoll,SearchTiming.poll(rows.isEmpty(),scanned,searchConstrained()))}
                     else if(rows.isEmpty()&&nativeOffset<total)loadMore()
                 }
             }catch(e:Exception){
@@ -371,10 +371,10 @@ class PickerActivity:Activity(){
         paging=true;loading.visibility=View.VISIBLE
         val gen=serial.get();val vols=if(recent||(lastQuery.isNotBlank()&&searchAll))volumes().map{it.path}else listOf(root);val offset=nativeOffset
         job=reader.submit{
-            try{val data=nativePage(gen,offset);val batch=jsonEntries(data,vols);val consumed=data.getJSONArray("items").length()
+            try{val data=nativePage(gen,offset);val batch=jsonEntries(data,vols);val consumed=data.getJSONArray("items").length();val next=data.optInt("next_offset",offset+consumed)
                 runOnUiThread{
                     if(serial.get()!=gen||isFinishing||isDestroyed)return@runOnUiThread
-                    rows.addAll(batch);nativeOffset+=consumed;paging=false
+                    rows.addAll(batch);nativeOffset=next;paging=false
                     if(nativeOffset>=total||consumed==0)total=rows.size
                     refreshRows()
                     if(batch.isEmpty()&&nativeOffset<total)loadMore()

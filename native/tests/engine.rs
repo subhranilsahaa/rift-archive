@@ -215,3 +215,73 @@ fn indexed_global_search_matches_nested_and_refreshes(){
     }
     call(json!({"op":"picker_cancel","session":"index-test","generation":6}));
 }
+
+#[test]
+fn partitioned_pages_match_full_order() {
+    let root=tempfile::tempdir().unwrap();
+    let p=root.path();
+    for i in (0..449).rev(){
+        let path=p.join(format!("File-{:03}.txt",i));
+        if i%17==0{fs::create_dir(path).unwrap();}
+        else{fs::write(path,vec![b'x';(i%23)+1]).unwrap();}
+    }
+    for order in ["name","size","date"]{
+        let mut expected:Vec<_>=fs::read_dir(p).unwrap().map(|e|{
+            let e=e.unwrap();let m=e.metadata().unwrap();
+            (e.file_name().into_string().unwrap(),m.is_dir(),m.len(),m.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+        }).collect();
+        expected.sort_by(|a,b|b.1.cmp(&a.1).then_with(||match order{"size"=>b.2.cmp(&a.2),"date"=>b.3.cmp(&a.3),_=>std::cmp::Ordering::Equal}).then_with(||a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        let mut actual=Vec::new();
+        for offset in [0,180,360,540]{
+            let result=call(json!({"op":"list","path":p,"sort":order,"offset":offset}));
+            assert_eq!(result["total"],449);
+            actual.extend(result["items"].as_array().unwrap().iter().map(|r|r["name"].as_str().unwrap().to_owned()));
+        }
+        assert_eq!(actual,expected.into_iter().map(|e|e.0).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn lazy_index_metadata_filtering_and_paging() {
+    let _guard=PICKER_TEST_MUTEX.lock().unwrap();
+    let dir=tempfile::tempdir().unwrap();
+    let p=dir.path().canonicalize().unwrap();
+    for i in 0..620{
+        fs::write(p.join(format!("Madan-{:03}.txt",i)),vec![b'a';i+1]).unwrap();
+    }
+    fs::write(p.join("মদন মিত্র.txt"),b"unicode").unwrap();
+    fs::write(p.join("Madan.png"),b"image").unwrap();
+    fs::create_dir(p.join("Madan-folder")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(p.join("Madan-000.txt"),p.join("Madan-link.txt")).unwrap();
+    let mut req=json!({"op":"picker_begin","root":p,"path":p,"index_roots":[p],"session":"lazy-metadata-test","generation":1,"indexed":true,"scope_all":true,"recursive":true,"include_dirs":false,"query":"madan","mime_types":["text/plain"],"sort":"size","descending":true});
+    let first=call(req.clone());assert_eq!(first["total"],620);
+    assert_eq!(first["items"][0]["size"],620);
+    assert_eq!(first["items"][0]["name"],"Madan-619.txt");
+    let mut names=Vec::new();
+    for offset in [0,256,512]{
+        let page=call(json!({"op":"picker_page","session":"lazy-metadata-test","generation":1,"offset":offset}));
+        assert_eq!(page["total"],620);
+        names.extend(page["items"].as_array().unwrap().iter().map(|r|r["name"].as_str().unwrap().to_owned()));
+    }
+    assert_eq!(names.len(),620);
+    assert_eq!(names.into_iter().collect::<std::collections::HashSet<_>>().len(),620);
+    req["generation"]=json!(2);req["query"]=json!("মদন");req["sort"]=json!("name");
+    let unicode=call(req.clone());assert_eq!(unicode["total"],1);assert_eq!(unicode["items"][0]["size"],7);
+    req["generation"]=json!(3);req["query"]=json!("nothing-matches");assert_eq!(call(req.clone())["total"],0);
+    req["generation"]=json!(4);req["query"]=json!("m");assert_eq!(call(req.clone())["total"],620);
+    req["generation"]=json!(5);req["query"]=json!("madan");req["descending"]=json!(false);
+    call(json!({"op":"index_invalidate"}));
+    let page1=call(req.clone());assert_eq!(page1["next_offset"],256);
+    // Remove a not-yet-materialized entry without invalidating the index.
+    // Page offsets must still advance past the vanished candidate.
+    fs::remove_file(p.join("Madan-300.txt")).unwrap();
+    let page2=call(json!({"op":"picker_page","session":"lazy-metadata-test","generation":5,"offset":page1["next_offset"]}));
+    assert_eq!(page2["items"].as_array().unwrap().len(),256);
+    assert_eq!(page2["next_offset"],513);
+    assert!(!page2["items"].as_array().unwrap().iter().any(|r|r["name"]=="Madan-300.txt"));
+    let page3=call(json!({"op":"picker_page","session":"lazy-metadata-test","generation":5,"offset":page2["next_offset"]}));
+    assert_eq!(page3["next_offset"],620);
+    assert_eq!(page3["items"].as_array().unwrap().len(),107);
+    call(json!({"op":"picker_cancel","session":"lazy-metadata-test","generation":5}));
+}

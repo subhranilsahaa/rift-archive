@@ -71,3 +71,19 @@ The table reports the median of the four per-run median wall-clock times, in mil
 The benchmark executable decreased from 3,592,552 to 3,126,648 bytes (13.0% reduction). This includes host code, not the Android native library. Warm indexed search improved in all four paired runs; cold search and archive results vary with filesystem/cache and host scheduling. In an earlier 25-sample run, cold full 10k/50k scans were 3.1%/2.9% slower while warm indexed search was 40.3%/26.5% faster. Do not generalize the cold-search or archive medians into guaranteed speedups: ZIP compression was 3.3% slower on aggregate, and tails also varied. The profile is enabled for its consistently better warm search and smaller native code, prioritising the interactive path. Fat LTO may lengthen compilation. There is no new on-device comparison, and Android display refresh/frame pacing are unaffected by these compiler flags.
 
 Reproduce from the repo root: `benchmarks/run-profiles.sh` (Cargo/Rust 1.88, Python 3.9+, local filesystem; optionally pass `--offline` when dependencies are cached). Raw CSV files are kept in the script's work directory. Use an idle machine, and alternate order as in the script.
+
+## v0.3.4 lazy metadata and indexed paging
+
+Two paired host rounds, old/new then new/old, same synthetic fixtures and release compiler profile. Median of per-run medians, milliseconds. Full data and p95 in [raw results](../benchmarks/results/index-0.3.4.txt). These are Linux engine timings, not stock Android Files or on-device UI measurements.
+
+| Workload | v0.3.3 | v0.3.4 | Speedup |
+|---|---:|---:|---:|
+| 10k directory listing | 32.811 | 6.211 | 5.28x |
+| 50k selective cold complete search | 186.160 | 72.264 | 2.58x |
+| 50k selective warm query | 0.747 | 0.660 | 1.13x |
+| 50k selective first matching result | 52.486 | 17.176 | 3.06x |
+| 10k broad cold complete search | 42.024 | 29.225 | 1.44x |
+| 10k broad warm query | 4.139 | 2.225 | 1.86x |
+| 10k broad first matching result | 9.363 | 22.173 | 0.42x |
+
+Name-based pages hydrate metadata only for visible candidates; unknown directory entry types fall back to metadata. Size/date sorts remain eager. The native progressive response for broad queries regressed; adaptive Kotlin polling and debounce are faster by policy, not yet tested on-device. Android filesystem behavior may differ. Reproduce using `benchmarks/run-index-comparison.sh`.
