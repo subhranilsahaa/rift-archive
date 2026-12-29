@@ -163,7 +163,7 @@ class PickerActivity:Activity(){
     }
     override fun onResume(){
         super.onResume();if(!::list.isInitialized)return;requestFastDisplay(window,list)
-        val granted=hasStorage();val changed=granted!=previousGranted
+        val granted=hasStorage();RiftDocumentsProvider.permissionChanged(this,granted);val changed=granted!=previousGranted
         previousGranted=granted
         val elapsed=if(pausedAt>0)android.os.SystemClock.elapsedRealtime()-pausedAt else 0
         if(changed||(elapsed>30_000&&tree==null&&!pendingCloud&&!finishingSelection)){
@@ -610,7 +610,7 @@ class PickerActivity:Activity(){
         if(Build.VERSION.SDK_INT>=30)runCatching{startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:$packageName")))}.onFailure{startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))}
         else requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE),75)
     }
-    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults);if(requestCode==75){previousGranted=hasStorage();reload()}}
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults);if(requestCode==75){previousGranted=hasStorage();RiftDocumentsProvider.permissionChanged(this,previousGranted);reload()}}
     private fun systemFiles(){
         if(foldersOnly||finishingSelection)return
         if(chosen.isNotEmpty())AlertDialog.Builder(this).setTitle("Choose from another provider?").setMessage("The provider selection will replace the current selection.").setPositiveButton("Continue"){_,_->launchSystem()}.setNegativeButton("Cancel",null).show()

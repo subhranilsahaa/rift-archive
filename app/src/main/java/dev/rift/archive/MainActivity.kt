@@ -190,6 +190,7 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
+        RiftDocumentsProvider.permissionChanged(this,isGranted())
         requestMaxRefresh()
         if(!::shizuku.isInitialized)return
         if(!elevated && isGranted() && root==filesDir.canonicalPath) {root=sharedRoot();current=root;load()}
@@ -204,6 +205,7 @@ class MainActivity : Activity() {
     override fun onPause(){pausedAt=android.os.SystemClock.elapsedRealtime();super.onPause()}
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode==20)RiftDocumentsProvider.permissionChanged(this,isGranted())
         if(requestCode==20 && isGranted()){root=sharedRoot();current=root;load();warmSearch()}
     }
     override fun onSaveInstanceState(out:Bundle){
@@ -697,7 +699,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.10").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.11").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()

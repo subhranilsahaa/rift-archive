@@ -623,10 +623,10 @@ pub extern "system" fn Java_dev_rift_archive_NativeCore_copyFd(
     env.new_string(value.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
-/// Open only regular files, starting at /, without following a single symlink
-/// component. Anchored openat descriptors close the pathname-check/open race.
+/// Open a regular file or directory from / without following symlinks.
+/// Anchored openat descriptors close the pathname-check/open race.
 #[cfg(any(target_os="android",all(test,target_os="linux")))]
-fn open_regular_nofollow(path:&Path)->Result<File>{
+fn open_path_nofollow(path:&Path,directory:bool)->Result<File>{
     use std::{ffi::CString,os::fd::{AsRawFd,FromRawFd},os::unix::ffi::OsStrExt};
     if !path.is_absolute(){return Err(invalid("Expected absolute file path"));}
     let components:Vec<_>=path.components().collect();
@@ -638,14 +638,18 @@ fn open_regular_nofollow(path:&Path)->Result<File>{
         let Component::Normal(name)=c else{return Err(invalid("Unsafe file path"));};
         let name=CString::new(name.as_bytes())?;
         let last=i==components.len()-1;
-        let flags=if last{libc::O_RDONLY|libc::O_NONBLOCK|libc::O_NOFOLLOW|libc::O_CLOEXEC}else{libc::O_PATH|libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC};
+        let flags=if last{libc::O_RDONLY|libc::O_NONBLOCK|libc::O_NOFOLLOW|libc::O_CLOEXEC|if directory{libc::O_DIRECTORY}else{0}}else{libc::O_PATH|libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC};
         let fd=unsafe{libc::openat(dir.as_raw_fd(),name.as_ptr(),flags)};
         if fd<0{return Err(io::Error::last_os_error().into());}
         dir=unsafe{File::from_raw_fd(fd)};
     }
-    if !dir.metadata()?.is_file(){return Err(invalid("Expected a regular file"));}
+    let metadata=dir.metadata()?;
+    if directory&&!metadata.is_dir(){return Err(invalid("Expected a directory"));}
+    if !directory&&!metadata.is_file(){return Err(invalid("Expected a regular file"));}
     Ok(dir)
 }
+#[cfg(any(target_os="android",all(test,target_os="linux")))]
+fn open_regular_nofollow(path:&Path)->Result<File>{open_path_nofollow(path,false)}
 #[cfg(target_os="android")]
 #[no_mangle]
 pub extern "system" fn Java_dev_rift_archive_NativeCore_openReadFd(
@@ -653,6 +657,15 @@ pub extern "system" fn Java_dev_rift_archive_NativeCore_openReadFd(
 )->jni::sys::jint{
     use std::os::fd::IntoRawFd;
     let result=(||->Result<File>{let path=String::from(env.get_string(&path)?);open_regular_nofollow(Path::new(&path))})();
+    match result{Ok(f)=>f.into_raw_fd(),Err(e)=>{let _=env.throw_new("java/io/IOException",e.to_string());-1}}
+}
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_rift_archive_NativeCore_openDirectoryFd(
+    mut env:jni::JNIEnv, _class:jni::objects::JClass, path:jni::objects::JString
+)->jni::sys::jint{
+    use std::os::fd::IntoRawFd;
+    let result=(||->Result<File>{let path=String::from(env.get_string(&path)?);open_path_nofollow(Path::new(&path),true)})();
     match result{Ok(f)=>f.into_raw_fd(),Err(e)=>{let _=env.throw_new("java/io/IOException",e.to_string());-1}}
 }
 #[cfg(all(test,target_os="linux"))]
@@ -664,5 +677,9 @@ mod secure_open_tests{
         std::os::unix::fs::symlink(p.join("real"),p.join("alias")).unwrap();
         std::os::unix::fs::symlink(p.join("real/data"),p.join("link")).unwrap();
         assert!(open_regular_nofollow(&p.join("real/data")).is_ok());assert!(open_regular_nofollow(&p.join("alias/data")).is_err());assert!(open_regular_nofollow(&p.join("link")).is_err());
+        assert!(open_path_nofollow(&p.join("real"),true).is_ok());
+        assert!(open_path_nofollow(&p.join("alias"),true).is_err());
+        assert!(open_path_nofollow(&p.join("real/data"),true).is_err());
+        assert!(open_regular_nofollow(&p.join("real")).is_err());
     }
 }

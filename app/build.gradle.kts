@@ -9,8 +9,8 @@ android {
         applicationId = "dev.rift.archive"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "0.3.10"
+        versionCode = 14
+        versionName = "0.3.11"
         ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
     }
     buildFeatures { aidl = true; buildConfig = true }

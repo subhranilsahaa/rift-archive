@@ -16,6 +16,10 @@ public final class CallerActivity extends Activity {
         add(box,"Choose multiple images","image/*",true,false);
         add(box,"Choose local-only files","*/*",true,true);
         add(box,"Choose any files (Drive allowed)","*/*",true,false);
+        Button saf=new Button(this);saf.setText("Choose via system Files");box.addView(saf);
+        saf.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_LOCAL_ONLY,true);startActivityForResult(i,11);});
+        Button probe=new Button(this);probe.setText("Test ungranted URI");box.addView(probe);
+        probe.setOnClickListener(v->{try(var in=getContentResolver().openInputStream(android.provider.DocumentsContract.buildDocumentUri("dev.rift.archive.documents","primary:Download/RiftSafSecret.txt"))){status.setText("UNGRANTED READ ALLOWED");}catch(Exception x){status.setText("UNGRANTED READ DENIED");Log.i("RiftCaller","UNGRANTED READ DENIED");}});
     }
     void add(LinearLayout parent,String name,String mime,boolean multi,boolean local){
         Button b=new Button(this);b.setText(name);parent.addView(b);
@@ -33,13 +37,14 @@ public final class CallerActivity extends Activity {
         int readable=0,readOnly=0;
         for(Uri u:uris){
             try(var in=getContentResolver().openInputStream(u)){if(in!=null){in.read();readable++;}}catch(Exception e){Log.e("RiftCaller","READ FAILED",e);}
-            if("dev.rift.archive.files".equals(u.getAuthority())){
+            if("dev.rift.archive.files".equals(u.getAuthority())||"dev.rift.archive.documents".equals(u.getAuthority())){
                 // Never request a write descriptor for external providers:
                 // an incorrectly granted cloud URI could otherwise truncate data.
                 try(var out=getContentResolver().openFileDescriptor(u,"w")){Log.e("RiftCaller","Unexpected write access");}catch(Exception e){readOnly++;}
             }
         }
         String message="Selected="+uris.size()+" readable="+readable+" Rift read-only="+readOnly;
+        if(req==11)message+=" authority="+(uris.isEmpty()?"none":uris.iterator().next().getAuthority());
         status.setText(message);Log.i("RiftCaller",message);
     }
 }
