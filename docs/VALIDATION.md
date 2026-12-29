@@ -38,3 +38,9 @@
 - 12 passing native tests (11 integration tests, 1 unit test), with the supplied APK and upstream RAR fixtures enabled. Added tested MIME/selection/snapshot behavior, recursive indexed search and refresh after mutations, recently added timestamp overrides, folder-only selection, out-of-scope and symlink rejection, and component-by-component read-only descriptor opening.
 - Picker and search benchmarks in [PERFORMANCE.md](PERFORMANCE.md). Native directory and search response sizes are bounded; large directory pages do not rescan storage.
 - Android Kotlin/AIDL/resources compile and signed development APK is built for ARM64 and x86_64. See [PICKER_VALIDATION.md](PICKER_VALIDATION.md) for the independent caller smoke-test source and acceptance checklist. No Android device was attached, so runtime UI behavior, grant propagation, cloud/provider flows and frame pacing remain unverified.
+
+## 0.3.2 adaptive motion
+- Host motion policy: 48 combinations of user preference, system animator availability, low-memory status, power-save mode, hardware acceleration; 10 assertions for duration and ancestor direction. Run `scripts/test-motion.sh`.
+- Local SDK-only Kotlin/resources/DEX compilation and APK signature validation passed for version 0.3.2 (version code 5); native binaries are unchanged from 0.3.1, whose 12 native tests passed.
+- CI provisioning repair: pinned Ubuntu 24.04 and explicitly installed Android command-line tools. CI run 52478170346 passed SDK/NDK provisioning, Rust tests, both Android native builds, Gradle assembly, and upload. GitHub debug artifacts use the build runner's debug signing certificate, not the private local update certificate.
+- Device acceptance remains to measure actual frame timing and visual behavior on 60/90/120/144 Hz displays, including Android's system animation settings and battery saver. No connected Android device is available in the host workspace; no on-device frame budget or smoothness claim is made.

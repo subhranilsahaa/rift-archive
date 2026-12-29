@@ -77,6 +77,8 @@ class PickerActivity:Activity(){
     private val rows=ArrayList<Entry>()
     private val chosen=LinkedHashMap<String,Entry>()
     private val thumbnails=PickerThumbnails()
+    private val motion by lazy{RiftMotion(this)}
+    private var presentedPlace:MotionPlace?=null
     private val reader=Executors.newSingleThreadExecutor()
     private val warmer=Executors.newSingleThreadExecutor()
     private var job:Future<*>?=null
@@ -101,10 +103,10 @@ class PickerActivity:Activity(){
     }
     private fun shape(color:Int,radius:Int=12,stroke:Int=0)=GradientDrawable().apply{setColor(color);cornerRadius=dp(radius).toFloat();if(stroke!=0)setStroke(dp(1),stroke)}
     private fun action(label:String,primary:Boolean=false,click:()->Unit)=text(label,14f,if(primary)palette.onAccent else palette.ink,true).apply{
-        gravity=Gravity.CENTER;minHeight=dp(44);setPadding(dp(12),dp(8),dp(12),dp(8));background=shape(if(primary)palette.accent else palette.surface,22,if(primary)0 else palette.line);setOnClickListener{click()};isFocusable=true
+        gravity=Gravity.CENTER;minHeight=dp(44);setPadding(dp(12),dp(8),dp(12),dp(8));background=shape(if(primary)palette.accent else palette.surface,22,if(primary)0 else palette.line);foreground=motion.feedback(if(primary)palette.onAccent else palette.ink,22f);setOnClickListener{click()};isFocusable=true
     }
     private fun icon(label:String,desc:String,click:()->Unit)=IconText(this).apply{
-        text=label;setTextColor(palette.ink);gravity=Gravity.CENTER;contentDescription=desc;minimumHeight=dp(44);minimumWidth=dp(44);setOnClickListener{click()};isFocusable=true
+        text=label;setTextColor(palette.ink);gravity=Gravity.CENTER;contentDescription=desc;minimumHeight=dp(44);minimumWidth=dp(44);foreground=motion.feedback(palette.ink,22f);setOnClickListener{click()};isFocusable=true
     }
     private fun hasStorage()=if(Build.VERSION.SDK_INT>=30)Environment.isExternalStorageManager() else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED
     private fun volumes():List<Volume>{
@@ -185,7 +187,7 @@ class PickerActivity:Activity(){
         top.addView(icon("☰","Locations"){locations()},LinearLayout.LayoutParams(dp(48),dp(52)))
         title=text(if(foldersOnly)"Choose a folder" else "Choose files",21f,palette.ink,true).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
         top.addView(title,LinearLayout.LayoutParams(0,-2,1f))
-        layoutButton=icon(if(grid)"☷" else "▦","Switch list or grid"){grid=!grid;pickerPrefs.edit().putBoolean("grid",grid).apply();layoutButton.text=if(grid)"☷" else "▦";val pos=list.firstVisiblePosition;buildList();list.setSelection(pos);requestFastDisplay(window,list)}
+        layoutButton=icon(if(grid)"☷" else "▦","Switch list or grid"){grid=!grid;pickerPrefs.edit().putBoolean("grid",grid).apply();layoutButton.text=if(grid)"☷" else "▦";val pos=list.firstVisiblePosition;buildList();list.setSelection(pos);requestFastDisplay(window,list);motion.layoutChanged(list)}
         top.addView(layoutButton,LinearLayout.LayoutParams(dp(48),dp(52)))
         top.addView(icon("×","Cancel selection"){finish()},LinearLayout.LayoutParams(dp(48),dp(52)));rootView.addView(top)
         val nav=row().apply{setBackgroundColor(palette.surface);setPadding(dp(4),0,dp(4),0)}
@@ -198,7 +200,7 @@ class PickerActivity:Activity(){
             setOnEditorActionListener{_,_,_->handler.removeCallbacks(searchRun);clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken,0);reload();true}
             addTextChangedListener(object:TextWatcher{
                 override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
-                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(!suppressSearch){handler.removeCallbacks(searchRun);cancelWork();lastQuery=s?.toString().orEmpty();busy=true;rows.clear();total=0;refreshRows();handler.postDelayed(searchRun,65)}}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(!suppressSearch){handler.removeCallbacks(searchRun);cancelWork();lastQuery=s?.toString().orEmpty();motion.reset(list);motion.reset(empty);busy=true;rows.clear();total=0;refreshRows();handler.postDelayed(searchRun,65)}}
                 override fun afterTextChanged(s:Editable?){}
             })
         }
@@ -232,7 +234,7 @@ class PickerActivity:Activity(){
         listHost.removeAllViews()
         list=if(grid)GridView(this).apply{numColumns=GridView.AUTO_FIT;columnWidth=dp(128);verticalSpacing=dp(8);horizontalSpacing=dp(8);stretchMode=GridView.STRETCH_COLUMN_WIDTH;setPadding(dp(12),dp(4),dp(12),dp(8));clipToPadding=false}
             else ListView(this).apply{divider=null;dividerHeight=0;setPadding(dp(8),0,dp(8),dp(8));clipToPadding=false}
-        list.setSelector(android.R.color.transparent);list.adapter=Adapter()
+        list.setSelector(motion.feedback(palette.ink,if(grid)14f else 8f));list.setDrawSelectorOnTop(true);list.adapter=Adapter()
         listHost.addView(list,FrameLayout.LayoutParams(-1,-1))
         empty=text("",15f,palette.muted).apply{gravity=Gravity.CENTER;setPadding(dp(26),dp(12),dp(26),dp(12));visibility=View.GONE;setOnClickListener{if(!hasStorage()&&tree==null)storagePermission()else reload()}}
         listHost.addView(empty,FrameLayout.LayoutParams(-1,-1))
@@ -282,7 +284,7 @@ class PickerActivity:Activity(){
     }
     private fun refreshFooter(){
         if(!::choose.isInitialized)return
-        confirmBar.visibility=if(foldersOnly||chosen.isNotEmpty())View.VISIBLE else View.GONE
+        motion.show(confirmBar,foldersOnly||chosen.isNotEmpty())
         choose.text=if(foldersOnly)"Use this folder" else if(chosen.isEmpty())"Open" else "Open (${chosen.size})"
         choose.isEnabled=!finishingSelection&&(if(foldersOnly)hasStorage()&&tree==null&&!busy else chosen.isNotEmpty())
         choose.alpha=if(choose.isEnabled)1f else .45f
@@ -313,7 +315,7 @@ class PickerActivity:Activity(){
     }
     private fun reload(partial:Boolean=false){
         if(finishingSelection)return
-        if(!partial){cancelWork();busy=true;paging=false;rows.clear();total=0;nativeOffset=0;error="";truncated=false;cloudPage=emptyList()
+        if(!partial){motion.reset(list);motion.reset(empty);cancelWork();busy=true;paging=false;rows.clear();total=0;nativeOffset=0;error="";truncated=false;cloudPage=emptyList()
             refreshHeader();refreshRows();list.setSelection(0)}
         val gen=serial.get()
         val t=tree;val location=current;val vol=root;val searching=lastQuery.isNotBlank()&&tree==null;val isRecent=recent&&!searching;val all=recursive||category.isNotEmpty()||recent||searching
@@ -321,6 +323,7 @@ class PickerActivity:Activity(){
         val cancellation=CancellationSignal();signal=cancellation
         val q=lastQuery;val order=sort;val desc=descending;val hide=hidden
         val treeId=treeStack.lastOrNull()?.first?:t?.id
+        val place=MotionPlace("$vol|$location|$recent|$category|$recursive|${t?.uri}|$treeId",if(t==null)location else t.uri.toString()+"/"+treeStack.joinToString("/"){it.first})
         val scanVolumes=if(isRecent||(searching&&searchAll))volumes().map{it.path}else listOf(vol)
         val req=filters(request("picker_begin","root" to vol,"path" to location,"session" to session,"generation" to gen,"query" to q,"hidden" to hide,"recursive" to all,"category" to category,"sort" to if(isRecent)"recent" else order,"descending" to if(isRecent)true else desc))
         if(isRecent)req.put("roots",JSONArray(scanVolumes))
@@ -344,6 +347,10 @@ class PickerActivity:Activity(){
                     val changed=!partial||rows!=result||total!=count||indexing!=moreIndex
                     cloudPage=cache;nativeOffset=offset;rows.clear();rows.addAll(result);total=count;truncated=limit;busy=false;indexing=moreIndex;scanned=checked
                     if(changed){refreshRows();if(partial&&anchor!=null){val at=rows.indexOfFirst{it.id==anchor};if(at>=0){if(list is ListView)(list as ListView).setSelectionFromTop(at,top) else list.setSelection(at)}}}
+                    if(!partial&&q.isBlank()){
+                        val previous=presentedPlace;presentedPlace=place
+                        if(previous!=null&&previous.key!=place.key)motion.folder(if(rows.isEmpty())empty else list,MotionPolicy.direction(previous.path,place.path))
+                    }
                     if(indexing){if(rows.isEmpty())empty.text="Scanning storage…\n$scanned entries checked";handler.postDelayed(indexPoll,if(rows.isEmpty())220 else 420)}
                     else if(rows.isEmpty()&&nativeOffset<total)loadMore()
                 }
@@ -552,7 +559,7 @@ class PickerActivity:Activity(){
     }
     private fun pickedRecently(){
         if(!hasStorage()){storagePermission();return}
-        cancelWork();val gen=serial.get();busy=true;paging=false;rows.clear();total=0;error="";tree=null;recent=false;category="";recursive=false;refreshRows()
+        motion.reset(list);motion.reset(empty);cancelWork();val gen=serial.get();busy=true;paging=false;rows.clear();total=0;error="";tree=null;recent=false;category="";recursive=false;refreshRows()
         job=reader.submit{
             val result=ArrayList<Entry>()
             val a=runCatching{JSONArray(pickerPrefs.getString("history","[]"))}.getOrDefault(JSONArray())
@@ -561,7 +568,7 @@ class PickerActivity:Activity(){
                 val p=a.optString(i);val vol=scope(p)?:continue
                 runCatching{val d=native(filters(request("picker_validate","root" to vol,"path" to p)));result.add(decodeEntry(d,vol))}
             }
-            runOnUiThread{if(serial.get()==gen&&!isFinishing&&!isDestroyed){rows.addAll(result);total=result.size;busy=false;title.text="Recently selected";refreshRows()}}
+            runOnUiThread{if(serial.get()==gen&&!isFinishing&&!isDestroyed){rows.addAll(result);total=result.size;busy=false;title.text="Recently selected";refreshRows();presentedPlace=MotionPlace("history","history");motion.folder(if(rows.isEmpty())empty else list,1)}}
         }
     }
     private fun newFolder(){

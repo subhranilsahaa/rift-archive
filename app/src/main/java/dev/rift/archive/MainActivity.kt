@@ -43,6 +43,9 @@ class MainActivity : Activity() {
     }
     private data class Clipboard(val files:List<Item>,val move:Boolean,val elevated:Boolean)
     private val preferences by lazy { getSharedPreferences("rift_settings", MODE_PRIVATE) }
+    private val motion by lazy{RiftMotion(this)}
+    private var presentedPlace:MotionPlace?=null
+    private var actionsKey=""
     private val worker=Executors.newSingleThreadExecutor()
     private val searchWorker=Executors.newSingleThreadExecutor()
     private val warmWorker=Executors.newSingleThreadExecutor()
@@ -122,7 +125,7 @@ class MainActivity : Activity() {
     private fun space(h:Int)=View(this).apply { layoutParams=LinearLayout.LayoutParams(-1,dp(h)) }
     private fun button(label:String,main:Boolean=false,click:()->Unit):TextView = text(label,13f,if(main)onAccent else ink,true).apply {
         gravity=Gravity.CENTER; minHeight=dp(44); setPadding(dp(12),dp(8),dp(12),dp(8))
-        background=shape(if(main)accent else surface,11,if(main)0 else line)
+        background=shape(if(main)accent else surface,11,if(main)0 else line);foreground=motion.feedback(if(main)onAccent else ink,11f)
         setOnClickListener { click() }; isClickable=true; isFocusable=true
     }
     private fun appendButton(row:LinearLayout,label:String,main:Boolean=false,click:()->Unit) {
@@ -196,7 +199,7 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);if(hasFocus)requestMaxRefresh()}
     private fun toolbarIcon(label:String,description:String,click:()->Unit)=IconText(this).apply {
         text=label;setTextColor(ink);gravity=Gravity.CENTER;contentDescription=description;minimumWidth=dp(44);minimumHeight=dp(44)
-        setOnClickListener{click()};isFocusable=true
+        foreground=motion.feedback(ink,22f);setOnClickListener{click()};isFocusable=true
     }
     private fun buildUi(){
         body=column().apply{setBackgroundColor(bg)}
@@ -205,7 +208,7 @@ class MainActivity : Activity() {
         top.addView(toolbarIcon("☰","Locations"){locations()},LinearLayout.LayoutParams(dp(48),dp(54)))
         titleText=text("Internal storage",20f,ink,true).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
         top.addView(titleText,LinearLayout.LayoutParams(0,-2,1f))
-        layoutButton=toolbarIcon(if(gridMode)"☷" else "▦","Toggle list or grid"){gridMode=!gridMode;preferences.edit().putBoolean("grid",gridMode).apply();layoutButton.text=if(gridMode)"☷" else "▦";val pos=list.firstVisiblePosition;buildBrowser();renderList();list.setSelection(pos);requestMaxRefresh()}
+        layoutButton=toolbarIcon(if(gridMode)"☷" else "▦","Toggle list or grid"){gridMode=!gridMode;preferences.edit().putBoolean("grid",gridMode).apply();layoutButton.text=if(gridMode)"☷" else "▦";val pos=list.firstVisiblePosition;buildBrowser();renderList();list.setSelection(pos);requestMaxRefresh();motion.layoutChanged(list)}
         top.addView(layoutButton,LinearLayout.LayoutParams(dp(44),dp(54)))
         top.addView(toolbarIcon("⋮","More options"){if(archive!=null)archiveTools() else menu()},LinearLayout.LayoutParams(dp(44),dp(54)))
         body.addView(top)
@@ -228,7 +231,7 @@ class MainActivity : Activity() {
                 override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
                     val value=s?.toString().orEmpty()
                     if(query!=value){
-                        query=value;selected.clear();cancelSearch()
+                        query=value;selected.clear();cancelSearch();motion.reset(list);motion.reset(emptyView)
                         if(archive==null&&value.isNotBlank()){items.clear();total=0;this@MainActivity.error="";search.error=null;searchBusy=true;renderList()}
                         updateHeader();updateFab();searchHandler.postDelayed(searchDebounce,65)
                     }
@@ -253,7 +256,7 @@ class MainActivity : Activity() {
         listHost=FrameLayout(this);body.addView(listHost,LinearLayout.LayoutParams(-1,0,1f));buildBrowser()
         renderActions()
     }
-    private fun updateFab(){if(!::fab.isInitialized)return;fab.visibility=if(!busy&&!searchBusy&&query.isBlank()&&selected.isEmpty()&&clipboard==null&&archive==null&&category.isEmpty()&&(!::search.isInitialized||!search.hasFocus()))View.VISIBLE else View.GONE}
+    private fun updateFab(){if(!::fab.isInitialized)return;motion.show(fab,!busy&&!searchBusy&&query.isBlank()&&selected.isEmpty()&&clipboard==null&&archive==null&&category.isEmpty()&&(!::search.isInitialized||!search.hasFocus()),"fab")}
     private fun refreshListing(){
         runCatching{NativeCore.execute(request("index_invalidate").toString(),false)}
         if(elevated&&::shizuku.isInitialized&&shizuku.active)warmWorker.submit{runCatching{execute(request("index_invalidate"),true)}}
@@ -263,12 +266,12 @@ class MainActivity : Activity() {
         listHost.removeAllViews()
         list=if(gridMode)GridView(this).apply{numColumns=GridView.AUTO_FIT;columnWidth=dp(135);horizontalSpacing=dp(8);verticalSpacing=dp(8);stretchMode=GridView.STRETCH_COLUMN_WIDTH;setPadding(dp(12),dp(4),dp(12),dp(8));clipToPadding=false}
         else ListView(this).apply{divider=null;dividerHeight=0;setPadding(dp(8),0,dp(8),dp(8));clipToPadding=false}
-        list.setSelector(android.R.color.transparent)
+        list.setSelector(motion.feedback(ink,if(gridMode)14f else 8f));list.setDrawSelectorOnTop(true)
         list.adapter=BrowserAdapter()
         listHost.addView(list,FrameLayout.LayoutParams(-1,-1))
         emptyView=text("",15f,muted).apply{gravity=Gravity.CENTER;setPadding(dp(24),dp(20),dp(24),dp(20));visibility=View.GONE;setOnClickListener{if(error.isNotBlank())modeDialog()}}
         listHost.addView(emptyView,FrameLayout.LayoutParams(-1,-1))
-        fab=IconText(this).apply{text="+";setTextColor(onAccent);background=shape(accent,18);elevation=dp(3).toFloat();contentDescription="Create file or folder";setOnClickListener{newMenu()}}
+        fab=IconText(this).apply{text="+";setTextColor(onAccent);background=shape(accent,18);foreground=motion.feedback(onAccent,18f);visibility=View.GONE;elevation=dp(3).toFloat();contentDescription="Create file or folder";setOnClickListener{newMenu()}}
         listHost.addView(fab,FrameLayout.LayoutParams(dp(54),dp(54),Gravity.BOTTOM or Gravity.END).apply{marginEnd=dp(16);bottomMargin=dp(18)})
         list.setOnScrollListener(object:AbsListView.OnScrollListener{
             override fun onScrollStateChanged(view:AbsListView?,state:Int){}
@@ -390,7 +393,7 @@ class MainActivity : Activity() {
     private fun searchFiles(more:Boolean,partial:Boolean=false){
         if((more||partial)&&searchJob!=null)return
         if(more&&searchIndexing)return
-        if(!more&&!partial){cancelSearch();items.clear();selected.clear();total=0;searchOffset=0;error="";truncated=false}
+        if(!more&&!partial){motion.reset(list);motion.reset(emptyView);cancelSearch();items.clear();selected.clear();total=0;searchOffset=0;error="";truncated=false}
         val gen=searchSerial.get();val term=query;val mode=elevated;val location=current;val base=root;val access=isGranted()||mode
         val scope=searchAll;val order=sort;val showHidden=hidden;val offset=searchOffset
         if(!partial){searchBusy=true;updateHeader();renderList()}
@@ -434,7 +437,8 @@ class MainActivity : Activity() {
         if(searchBusy||searchIndexing||searchJob!=null)cancelSearch()
         if(busy){pendingRefresh=true;return}
         val a=archive;val requestedPath=current;val requestedMode=elevated;val prefix=a?.prefix;val requestedCategory=category;val requestedQuery=query
-        if(!more){items.clear();selected.clear();total=0;truncated=false;error="";renderList()}
+        val place=MotionPlace("$requestedMode|$requestedCategory|$recursive|$requestedPath|${a?.working}|$prefix",if(a==null)requestedPath else a.working+"/"+prefix.orEmpty())
+        if(!more){motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;truncated=false;error="";renderList()}
         updateHeader()
         val localRecent=a==null&&category=="recent"&&!elevated
         val req=when{
@@ -446,7 +450,14 @@ class MainActivity : Activity() {
         task("Loading files",false,{if(requestedCategory=="recent"&&!more&&!requestedMode)req.put("added_dates",RecentDates.read(this));execute(req,if(a!=null)false else requestedMode)},{d->
             if(current!=requestedPath||elevated!=requestedMode||archive!==a||a?.prefix!=prefix||category!=requestedCategory||query!=requestedQuery){if(query.isBlank()||archive!=null)load();return@task}
             val array=d.getJSONArray("items");for(i in 0 until array.length())items.add(Item.from(array.getJSONObject(i)))
-            total=d.getInt("total");truncated=d.optBoolean("truncated");error="";renderList();if(!more)list.setSelection(0)
+            total=d.getInt("total");truncated=d.optBoolean("truncated");error="";renderList()
+            if(!more){
+                list.setSelection(0)
+                if(requestedQuery.isBlank()){
+                    val previous=presentedPlace;presentedPlace=place
+                    if(previous!=null&&previous.key!=place.key)motion.folder(if(items.isEmpty())emptyView else list,MotionPolicy.direction(previous.path,place.path))
+                }
+            }
         },{message->error=message;renderList()})
     }
     private fun renderList(){
@@ -460,10 +471,20 @@ class MainActivity : Activity() {
     }
     private fun renderActions(){
         if(!::actions.isInitialized)return
-        actions.removeAllViews()
         val show=!busy&&!searchBusy&&(selected.isNotEmpty()||clipboard!=null||archive!=null)
-        actions.visibility=if(show)View.VISIBLE else View.GONE
-        if(!show){updateFab();return}
+        if(!show){
+            motion.show(actions,false)
+            if(actionsKey.isNotEmpty()){actions.removeAllViews();actionsKey=""}
+            updateFab();return
+        }
+        val key=when{
+            archive!=null&&selected.isNotEmpty()->"archive-selection"
+            archive!=null->"archive-tools:${clipboard!=null}"
+            selected.isNotEmpty()->"selection"
+            else->"clipboard:${clipboard?.files?.size}"
+        }
+        if(actionsKey==key){motion.show(actions,true);updateFab();return}
+        actionsKey=key;actions.removeAllViews()
         if(archive!=null){
             if(selected.isNotEmpty()){
                 appendButton(actions,"Extract",true){archive?.let{extractDialog(it.item,it.password,selectedItems().map{m->m.path})}}
@@ -480,6 +501,7 @@ class MainActivity : Activity() {
         }else if(clipboard!=null){
             appendButton(actions,"Paste (${clipboard!!.files.size})",true){paste()};appendButton(actions,"Cancel"){clipboard=null;renderActions()}
         }
+        motion.show(actions,true)
         updateFab()
     }
     private fun go(path:String) {
@@ -532,6 +554,7 @@ class MainActivity : Activity() {
         val heading=row().apply{setPadding(dp(12),dp(7),dp(8),dp(13))}
         heading.addView(text("Rift",25f,ink,true).apply{gravity=Gravity.CENTER_VERTICAL},LinearLayout.LayoutParams(0,dp(42),1f))
         val dlg=android.app.Dialog(this)
+        dlg.window?.let{motion.drawer(it)}
         heading.addView(toolbarIcon("×","Close navigation"){dlg.dismiss()},LinearLayout.LayoutParams(dp(38),dp(42)));browse.addView(heading)
         val scroller=ScrollView(this).apply{isVerticalScrollBarEnabled=false;addView(browse)}
         dlg.setContentView(scroller)
@@ -542,7 +565,7 @@ class MainActivity : Activity() {
         fun entry(symbol:String,label:String,active:Boolean=false,action:()->Unit){
             val entry=row().apply{
                 minimumHeight=dp(48);setPadding(dp(12),0,dp(10),0)
-                background=shape(if(active)accentSoft else surface,16)
+                background=shape(if(active)accentSoft else surface,16);foreground=motion.feedback(ink,16f)
                 contentDescription=label;isClickable=true;isFocusable=true;setOnClickListener{dlg.dismiss();action()}
             }
             entry.addView(IconText(this).apply{text=symbol;setTextColor(if(active)accent else muted);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(32),dp(40)))
@@ -599,7 +622,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.1").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.2").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()

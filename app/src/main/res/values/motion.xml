@@ -1,0 +1,10 @@
+<resources>
+    <style name="RiftDrawerMotion" parent="android:style/Animation">
+        <item name="android:windowEnterAnimation">@anim/drawer_enter</item>
+        <item name="android:windowExitAnimation">@anim/drawer_exit</item>
+    </style>
+    <style name="RiftDrawerReducedMotion" parent="android:style/Animation">
+        <item name="android:windowEnterAnimation">@anim/drawer_fade_in</item>
+        <item name="android:windowExitAnimation">@anim/drawer_fade_out</item>
+    </style>
+</resources>

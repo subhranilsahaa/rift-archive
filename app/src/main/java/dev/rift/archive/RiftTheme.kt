@@ -52,9 +52,18 @@ object RiftTheme {
         choices.forEachIndexed{i,label->radio.addView(RadioButton(activity).apply{id=100+i;text=label;isChecked=values[i]==p.getString("theme_mode","system")})}
         val monet=CheckBox(activity).apply{text=if(Build.VERSION.SDK_INT>=31)"Monet · wallpaper colors" else "Monet requires Android 12+";isEnabled=Build.VERSION.SDK_INT>=31;isChecked=p.getBoolean("monet",false)}
         box.addView(radio);box.addView(monet)
-        AlertDialog.Builder(activity).setTitle("Appearance").setView(box).setPositiveButton("Apply"){_,_->
+        val motionValues=arrayOf("adaptive","reduced","off")
+        val motionLabel=android.widget.TextView(activity).apply{text="Animation style";setPadding(0,12,0,0);setTypeface(typeface,android.graphics.Typeface.BOLD)}
+        val motion=android.widget.Spinner(activity).apply{
+            adapter=android.widget.ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,arrayOf("Adaptive (recommended)","Reduced motion","Off"))
+            setSelection(motionValues.indexOf(p.getString("motion_mode","adaptive")).coerceAtLeast(0))
+            contentDescription="Animation style"
+        }
+        box.addView(motionLabel);box.addView(motion)
+        val scroll=android.widget.ScrollView(activity).apply{addView(box)}
+        AlertDialog.Builder(activity).setTitle("Appearance").setView(scroll).setPositiveButton("Apply"){_,_->
             val index=(radio.checkedRadioButtonId-100).coerceIn(0,3)
-            p.edit().putString("theme_mode",values[index]).putBoolean("monet",monet.isChecked).apply();onChanged()
+            p.edit().putString("theme_mode",values[index]).putBoolean("monet",monet.isChecked).putString("motion_mode",motionValues[motion.selectedItemPosition.coerceIn(0,2)]).apply();onChanged()
         }.setNegativeButton("Cancel",null).show()
     }
 }

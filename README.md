@@ -48,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.1.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.2.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -68,3 +68,9 @@ A dedicated Android GET_CONTENT activity provides single/multiple selection, MIM
 - Progressive Rust search returns partial matches during cold indexing; common storage folders are prioritized.
 - Warm index reuse, 65 ms search debounce, and background indexing keep typing independent of the filesystem scan.
 - Refined navigation drawer, corrected search field error state and refresh icon. Shizuku, picker, recent files, themes and maximum refresh-rate requests remain supported.
+
+## v0.3.2 adaptive motion
+- Directional folder transitions, sliding navigation drawer (including RTL), list/grid transitions, selection and floating-action controls, and native press feedback in browser and picker.
+- Appearance offers Adaptive (default), Reduced motion and Off. Android animator settings take precedence; low-memory and power-saving devices use reduced motion. Animations use native display-synchronized render properties, not fixed-frame or per-row animations.
+- No transitions on live search polling, scrolling, paging or filesystem operations. A changed route is animated only after its first successful listing; repeated refreshes do not restart the transition.
+- Reproduce the pure motion-policy tests with `scripts/test-motion.sh` using JDK 17 and Gradle 8.9. All 48 device/settings combinations and 10 duration/navigation assertions passed. The local APK is signed with the previous development certificate.
