@@ -105,6 +105,32 @@ pub(super) fn edit(v:&Value,elevated:bool)->Result<Value>{
     let ext=p.extension().and_then(|s|s.to_str()).unwrap_or("").to_lowercase();
     if ext!="zip"&&ext!="7z"{return Err(invalid("Editing is supported for ZIP and 7z only"));}
     let pass=optional(v,"password");
+    let members=archive_members(&p,pass)?;
+    // Password entry is a credential for reading, not permission to change
+    // encryption. Detect the original 7z header policy independently.
+    let encrypted=members.iter().any(|m|m["encrypted"]==true);
+    if encrypted&&pass.is_empty(){return Err(invalid("Enter the archive password before editing"));}
+    if encrypted&&members.iter().any(|m|m["directory"]!=true&&m["size"].as_u64().unwrap_or(0)>0&&m["encrypted"]!=true){
+        return Err(invalid("Editing mixed encrypted/unencrypted archives is not supported; extract or create a new archive instead"));
+    }
+    let header_encrypted=ext=="7z"&&!pass.is_empty()&&sevenz_rust::Archive::open(&p).is_err();
+    // Conservative workspace estimate: decoded files, replacement and original
+    // backup (plus small header overhead). Actual codec size can still vary.
+    #[cfg(any(target_os="linux",target_os="android"))]
+    {
+        use std::{ffi::CString,os::unix::ffi::OsStrExt};
+        let expanded=members.iter().fold(0u64,|acc,m|acc.saturating_add(m["size"].as_u64().unwrap_or(0)));
+        let added=if string(v,"action")?=="add"{entries(&paths(v,false)?)?.iter().fold(0u64,|acc,(_,_,m)|if m.is_file(){acc.saturating_add(m.len())}else{acc})}else{0};
+        let estimate=expanded.saturating_add(added).saturating_mul(2).saturating_add(fs::metadata(&p)?.len()).saturating_add(1024*1024);
+        let parent=CString::new(p.parent().unwrap().as_os_str().as_bytes())?;
+        let mut stat=std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        if unsafe{libc::statvfs(parent.as_ptr(),stat.as_mut_ptr())}==0{
+            let stat=unsafe{stat.assume_init()};
+            let available=(stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+            if available<estimate{return Err(invalid("Not enough free space to safely rebuild this archive and retain its backup"));}
+        }
+    }
+    let output_pass=if encrypted||header_encrypted{pass}else{""};
     let stage=tempfile::Builder::new().prefix(".rift-edit-").tempdir_in(p.parent().unwrap())?;
     let workspace=stage.path().join("contents");fs::create_dir(&workspace)?;
     read_archive(&p,pass,Some(&workspace))?;
@@ -117,8 +143,8 @@ pub(super) fn edit(v:&Value,elevated:bool)->Result<Value>{
     let sources=fs::read_dir(&workspace)?.map(|e|e.map(|x|x.path())).collect::<std::io::Result<Vec<_>>>()?;
     // Keep empty ZIP archives valid, including when the final member is deleted.
     let replacement=stage.path().join(format!("replacement.{ext}"));
-    create_archive(&replacement,&sources,pass,6)?;
-    read_archive(&replacement,pass,None)?;
+    create_archive_with_header(&replacement,&sources,output_pass,6,header_encrypted)?;
+    read_archive(&replacement,output_pass,None)?;
     let saved=backup(&p)?;
     fs::rename(&replacement,&p)?;
     Ok(json!({"path":p,"backup":saved}))
@@ -162,7 +188,11 @@ pub(super) fn text_file(v:&Value,elevated:bool)->Result<Value>{
     if v["op"]=="read_text"{return Ok(json!({"text":existing}));}
     let content=string(v,"text")?;
     if content.len()>262144{return Err(invalid("Text is too large"));}
-    if existing!=string(v,"original")?{return Err(invalid("File changed since opening; reopen it"));}
+    let matches=if let Some(expected)=v["original_sha256"].as_str(){
+        use sha2::{Sha256,Digest};
+        expected.len()==64&&format!("{:x}",Sha256::digest(existing.as_bytes()))==expected
+    }else{existing==string(v,"original")?};
+    if !matches{return Err(invalid("File changed since opening; reopen it"));}
     let mut stage=tempfile::Builder::new().prefix(".rift-text-").tempfile_in(p.parent().unwrap())?;
     stage.as_file_mut().write_all(content.as_bytes())?;stage.as_file().sync_all()?;
     let saved=backup(&p)?;stage.persist(&p).map_err(|e|e.error)?;

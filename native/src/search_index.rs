@@ -105,7 +105,7 @@ fn build(slot:&BuildSlot)->Result<Index>{
             let path=entry.path();
             // Local storage commonly exposes d_type in readdir. Avoid a stat
             // for every nonmatching file; privileged scans retain eager metadata.
-            let meta=if slot.elevated{match fs::symlink_metadata(&path){Ok(m)=>Some(m),Err(_)=>continue}}else{None};
+            let meta=if slot.elevated{match entry.metadata(){Ok(m)=>Some(m),Err(_)=>continue}}else{None};
             let kind=match &meta{Some(m)=>m.file_type(),None=>match entry.file_type(){Ok(t)=>t,Err(_)=>continue}};
             if kind.is_symlink()||(!kind.is_dir()&&!kind.is_file()){continue;}
             let hidden=hidden||name.starts_with('.');

@@ -87,3 +87,17 @@ Two paired host rounds, old/new then new/old, same synthetic fixtures and releas
 | 10k broad first matching result | 9.363 | 22.173 | 0.42x |
 
 Name-based pages hydrate metadata only for visible candidates; unknown directory entry types fall back to metadata. Size/date sorts remain eager. The native progressive response for broad queries regressed; adaptive Kotlin polling and debounce are faster by policy, not yet tested on-device. Android filesystem behavior may differ. Reproduce using `benchmarks/run-index-comparison.sh`.
+
+## v0.3.6 audit experiment (not shipped)
+
+The proposed combination of early progressive chunks, reusable substring finder and deferred trigram postings was compared against v0.3.5 in two alternating host rounds using the same fixtures and release compiler profile. Median of the two run medians, milliseconds; see [raw results](../benchmarks/results/audit-experiment-0.3.6.txt) for p95 and individual rounds.
+
+| Workload | v0.3.5 | Experimental patch |
+|---|---:|---:|
+| 50k selective cold complete | 85.302 | 75.315 |
+| 50k selective warm query | 0.849 | 1.032 |
+| 50k selective first matching result | 19.986 | 20.881 |
+| 10k broad cold complete | 30.919 | 33.744 |
+| 10k broad warm query | 1.990 | 3.285 |
+
+The experimental patch was **rejected**: its cold complete selective gain did not justify worse warm tail latency and broad-query performance. The shipped version keeps the existing eager trigram index and progressive batch size, and uses relative directory-entry metadata for privileged scans. These timings are of the rejected experiment, not the final v0.3.6 APK, not a physical Android comparison. The UI keeps previous results visible but inactive while the next query loads, so it avoids a distracting empty-list flash without interacting with stale results.

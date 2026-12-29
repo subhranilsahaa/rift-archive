@@ -328,9 +328,12 @@ fn archive_members(p:&Path,password:&str)->Result<Vec<Value>> {
         },
         "7z"=>{
             let sr=sevenz_rust::SevenZReader::open(p,password.into())?;
-            for e in &sr.archive().files {
+            let archive=sr.archive();
+            for (i,e) in archive.files.iter().enumerate() {
                 if rows.len()>=MAX_ENTRIES{return Err(invalid("Too many archive members"));}
-                rows.push(member(e.name(),e.size(),e.is_directory(),false));
+                let encrypted=archive.stream_map.file_folder_index.get(i).and_then(|i|*i)
+                    .and_then(|i|archive.folders.get(i)).is_some_and(|f|f.coders.iter().any(|c|c.decompression_method_id()==sevenz_rust::SevenZMethod::ID_AES256SHA256));
+                rows.push(member(e.name(),e.size(),e.is_directory(),encrypted));
             }
         },
         "rar"=>{
@@ -425,6 +428,9 @@ fn tar_write<W:Write>(output:W,tree:&[(PathBuf,PathBuf,Metadata)])->Result<W> {
     Ok(tar.into_inner()?)
 }
 fn create_archive(dst:&Path,src:&[PathBuf],password:&str,level:i64)->Result<()> {
+    create_archive_with_header(dst,src,password,level,!password.is_empty())
+}
+fn create_archive_with_header(dst:&Path,src:&[PathBuf],password:&str,level:i64,encrypt_header:bool)->Result<()> {
     if src.iter().any(|p|dst.starts_with(p)){return Err(invalid("Archive cannot be created inside a selected folder"));}
     let kind=archive_format(dst)?;
     if !password.is_empty() && kind!="zip" && kind!="7z" {return Err(invalid("Password protection is available for ZIP and 7z"));}
@@ -447,6 +453,7 @@ fn create_archive(dst:&Path,src:&[PathBuf],password:&str,level:i64)->Result<()> 
         },
         "7z"=>{
             let mut z=sevenz_rust::SevenZWriter::new(f)?;
+            z.set_encrypt_header(encrypt_header&&!password.is_empty());
             // Limit the LZMA2 preset on Android-sized heaps; 7z stores the
             // actual dictionary in the header. The UI exposes Fast / Balanced / High.
             let preset=match level {0..=2=>1,3..=6=>3,_=>5};

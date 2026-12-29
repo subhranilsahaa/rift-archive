@@ -320,3 +320,36 @@ fn archive_formats_levels_and_failed_password_cleanup() {
     assert!(!fs::read_dir(p).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with(".rift-extract-")));
     assert_eq!(fs::read(source).unwrap(),payload);
 }
+
+#[test]
+fn archive_edit_preserves_encryption_and_text_hash() {
+    use sha2::{Sha256,Digest};
+    let root=tempfile::tempdir().unwrap();let p=root.path();
+    let file=p.join("notes.txt");let original="a\u{0001}β".repeat(60_000); // below 256 KiB; JSON escaping is larger
+    fs::write(&file,&original).unwrap();
+    let digest=format!("{:x}",Sha256::digest(original.as_bytes()));
+    let edit=call(json!({"op":"write_text","path":file,"original_sha256":digest,"text":"updated"}));
+    assert_eq!(fs::read_to_string(edit["backup"].as_str().unwrap()).unwrap(),original);
+    fails(json!({"op":"write_text","path":file,"original_sha256":digest,"text":"stale"}));
+    assert_eq!(fs::read_to_string(&file).unwrap(),"updated");
+    for format in ["zip","7z"] {
+        for (i,password) in ["","secret"].into_iter().enumerate(){
+            let name=format!("edit-{i}.{format}");
+            call(json!({"op":"archive_create","path":p,"name":name,"paths":[file],"password":password}));
+            let archive=p.join(&name);
+            if format=="7z"&&!password.is_empty(){
+                // Tiny archives used to be able to fall back to a plaintext header.
+                assert!(sevenz_rust::Archive::open(&archive).is_err());
+            }
+            let credential=if password.is_empty(){"unused-password"}else{password};
+            call(json!({"op":"archive_edit","action":"rename","path":archive,"member":"notes.txt","name":"changed.txt","password":credential}));
+            let data=call(json!({"op":"archive_list","path":archive,"password":password}));
+            assert_eq!(data["items"][0]["encrypted"],!password.is_empty());
+            if password.is_empty(){call(json!({"op":"archive_test","path":archive}));}
+            else{
+                fails(json!({"op":"archive_test","path":archive,"password":"wrong"}));
+                if format=="7z"{assert!(sevenz_rust::Archive::open(&archive).is_err());}
+            }
+        }
+    }
+}

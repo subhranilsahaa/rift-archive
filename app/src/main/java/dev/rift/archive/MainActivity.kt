@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private val searchSerial=java.util.concurrent.atomic.AtomicLong(0)
     private val searchSession=UUID.randomUUID().toString()
     private var searchBusy=false
+    private var pendingSearchResults=false
     private var searchAll=true
     private var searchOffset=0
     private var listingOffset=0
@@ -142,6 +143,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         RiftTheme.beforeCreate(this)
         super.onCreate(savedInstanceState)
+        StageCleanup.schedule(cacheDir)
         val colors=RiftTheme.palette(this);RiftTheme.apply(this,colors)
         dark=colors.dark;bg=colors.bg;surface=colors.surface;ink=colors.ink;muted=colors.muted;line=colors.line;accent=colors.accent;accentSoft=colors.accentSoft;onAccent=colors.onAccent
         hidden=preferences.getBoolean("hidden",false);sort=preferences.getString("sort","name")?:"name"
@@ -154,9 +156,14 @@ class MainActivity : Activity() {
         }
         savedInstanceState?.getString("local_path")?.takeIf{!savedInstanceState.getBoolean("elevated")&&isGranted()&&it.startsWith(root)&&File(it).isDirectory}?.let{current=it}
         if(savedInstanceState?.getBoolean("recent")==true&&isGranted()){category="recent";recursive=true}
+        if(savedInstanceState!=null&&!savedInstanceState.getBoolean("elevated")){
+            query=savedInstanceState.getString("search_query").orEmpty();searchAll=savedInstanceState.getBoolean("search_all",true)
+            if(isGranted()){category=savedInstanceState.getString("category").orEmpty();recursive=savedInstanceState.getBoolean("recursive")}
+        }
         gridMode=preferences.getBoolean("grid",false)
         thumbnailer=PickerThumbnails()
         buildUi()
+        if(query.isNotEmpty())search.setText(query)
         requestMaxRefresh()
         shizuku=ShizukuBridge(this) { runOnUiThread {
             if(isFinishing || isDestroyed)return@runOnUiThread
@@ -189,7 +196,7 @@ class MainActivity : Activity() {
         if(requestCode==20 && isGranted()){root=sharedRoot();current=root;load();warmSearch()}
     }
     override fun onSaveInstanceState(out:Bundle){
-        super.onSaveInstanceState(out);out.putString("local_path",current);out.putBoolean("elevated",elevated);out.putBoolean("recent",category=="recent")
+        super.onSaveInstanceState(out);out.putString("local_path",current);out.putBoolean("elevated",elevated);out.putBoolean("recent",category=="recent");out.putString("search_query",if(archive==null)query else "");out.putBoolean("search_all",searchAll);out.putString("category",category);out.putBoolean("recursive",recursive)
         importPending?.let{out.putString("pending_import",it.first);out.putBoolean("pending_import_elevated",it.second)}
         exportPending?.let{(item,privileged)->out.putBundle("pending_export",Bundle().apply{putString("name",item.name);putString("path",item.path);putLong("size",item.size);putLong("modified",item.modified);putBoolean("elevated",privileged)})}
     }
@@ -225,7 +232,7 @@ class MainActivity : Activity() {
         body.addView(banner)
         val searchRow=row().apply{setPadding(dp(12),dp(8),dp(12),dp(3))}
         val searchField=row().apply{background=shape(surface,24,line)}
-        searchField.addView(toolbarIcon("⌕","Search files"){search.requestFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)},LinearLayout.LayoutParams(dp(40),dp(44)))
+        searchField.addView(toolbarIcon("⌕","Search files"){search.requestFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)},LinearLayout.LayoutParams(dp(48),dp(48)))
         search=EditText(this).apply{
             hint="Search all files";textSize=14f;isSingleLine=true;setTextColor(ink);setHintTextColor(muted);setPadding(0,dp(5),dp(4),dp(5));background=null;inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
@@ -237,25 +244,25 @@ class MainActivity : Activity() {
                     val value=s?.toString().orEmpty()
                     if(query!=value){
                         query=value;selected.clear();cancelSearch();motion.reset(list);motion.reset(emptyView)
-                        if(archive==null&&value.isNotBlank()){items.clear();total=0;this@MainActivity.error="";search.error=null;searchBusy=true;renderList()}
+                        if(archive==null&&value.isNotBlank()){pendingSearchResults=true;this@MainActivity.error="";search.error=null;searchBusy=true;renderList()}
                         updateHeader();updateFab();searchHandler.postDelayed(searchDebounce,SearchTiming.debounce(searchConstrained()))
                     }
                 }
                 override fun afterTextChanged(s:Editable?){}
             })
         }
-        searchField.addView(search,LinearLayout.LayoutParams(0,dp(44),1f))
-        searchField.addView(toolbarIcon("×","Clear search"){if(query.isNotEmpty()){query="";search.setText("");cancelSearch();load()}else search.clearFocus()},LinearLayout.LayoutParams(dp(36),dp(44)))
-        searchRow.addView(searchField,LinearLayout.LayoutParams(-1,dp(44)));body.addView(searchRow)
+        searchField.addView(search,LinearLayout.LayoutParams(0,dp(48),1f))
+        searchField.addView(toolbarIcon("×","Clear search"){if(query.isNotEmpty()){query="";search.setText("");cancelSearch();load()}else search.clearFocus()},LinearLayout.LayoutParams(dp(48),dp(48)))
+        searchRow.addView(searchField,LinearLayout.LayoutParams(-1,dp(48)));body.addView(searchRow)
         val meta=row().apply{setPadding(dp(16),dp(1),dp(8),dp(3))}
         countText=text("",12f,muted,true);meta.addView(countText,LinearLayout.LayoutParams(0,-2,1f))
         scopeButton=text("All storage",12f,accent,true).apply{gravity=Gravity.CENTER;setPadding(dp(8),dp(6),dp(8),dp(6));setOnClickListener{searchAll=!searchAll;load()}}
-        meta.addView(scopeButton,LinearLayout.LayoutParams(-2,dp(38)))
+        meta.addView(scopeButton,LinearLayout.LayoutParams(-2,dp(48)))
         mode=text("Local",12f,muted,true).apply{gravity=Gravity.CENTER;setPadding(dp(6),0,dp(6),0);setOnClickListener{modeDialog()}}
-        meta.addView(mode,LinearLayout.LayoutParams(-2,dp(38)))
+        meta.addView(mode,LinearLayout.LayoutParams(-2,dp(48)))
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleSmall).apply{visibility=View.GONE};meta.addView(progress,LinearLayout.LayoutParams(dp(20),dp(20)))
-        meta.addView(text("Sort",12f,accent,true).apply{gravity=Gravity.CENTER;setPadding(dp(8),0,dp(8),0);setOnClickListener{sortDialog()}},LinearLayout.LayoutParams(-2,dp(38)))
-        meta.addView(toolbarIcon("↻","Refresh"){refreshListing()},LinearLayout.LayoutParams(dp(36),dp(38)));body.addView(meta)
+        meta.addView(text("Sort",12f,accent,true).apply{gravity=Gravity.CENTER;setPadding(dp(8),0,dp(8),0);setOnClickListener{sortDialog()}},LinearLayout.LayoutParams(-2,dp(48)))
+        meta.addView(toolbarIcon("↻","Refresh"){refreshListing()},LinearLayout.LayoutParams(dp(48),dp(48)));body.addView(meta)
         actions=row().apply{setBackgroundColor(surface);setPadding(dp(8),dp(2),dp(2),dp(6));visibility=View.GONE}
         body.addView(actions)
         listHost=FrameLayout(this);body.addView(listHost,LinearLayout.LayoutParams(-1,0,1f));buildBrowser()
@@ -264,8 +271,9 @@ class MainActivity : Activity() {
     private fun updateFab(){if(!::fab.isInitialized)return;motion.show(fab,!busy&&!searchBusy&&query.isBlank()&&selected.isEmpty()&&clipboard==null&&archive==null&&category.isEmpty()&&(!::search.isInitialized||!search.hasFocus()),"fab")}
     private fun refreshListing(){
         runCatching{NativeCore.execute(request("index_invalidate").toString(),false)}
-        if(elevated&&::shizuku.isInitialized&&shizuku.active)warmWorker.submit{runCatching{execute(request("index_invalidate"),true)}}
-        load()
+        if(elevated&&::shizuku.isInitialized&&shizuku.active){
+            task("Refreshing",false,{execute(request("index_invalidate"),true)},{load()})
+        }else load()
     }
     private fun buildBrowser(){
         listHost.removeAllViews()
@@ -281,15 +289,15 @@ class MainActivity : Activity() {
         list.setOnScrollListener(object:AbsListView.OnScrollListener{
             override fun onScrollStateChanged(view:AbsListView?,state:Int){}
             override fun onScroll(view:AbsListView?,first:Int,visible:Int,n:Int){
-                if(visible>0&&first+visible>=items.size-20&&items.size<total&&!busy&&!searchBusy&&!searchIndexing)list.post{if(items.size<total&&!busy&&!searchBusy&&!searchIndexing)load(true)}
+                if(visible>0&&first+visible>=items.size-20&&items.size<total&&!busy&&!searchBusy&&!searchIndexing&&!pendingSearchResults)list.post{if(items.size<total&&!busy&&!searchBusy&&!searchIndexing&&!pendingSearchResults)load(true)}
             }
         });updateFab()
 
-        list.setOnItemClickListener{_,_,position,_->if(position==items.size){load(true)}else items.getOrNull(position)?.let{activate(it)}}
-        list.setOnItemLongClickListener{_,_,position,_->items.getOrNull(position)?.let{if(!busy){if(selected.isEmpty())itemMenu(it) else {if(it.path !in selected)toggle(it);if(archive!=null)archiveSelection() else selectionMenu()}}};true}
+        list.setOnItemClickListener{_,_,position,_->if(!pendingSearchResults){if(position==items.size){load(true)}else items.getOrNull(position)?.let{activate(it)}}}
+        list.setOnItemLongClickListener{_,_,position,_->items.getOrNull(position)?.let{if(!busy&&!pendingSearchResults){if(selected.isEmpty())itemMenu(it) else {if(it.path !in selected)toggle(it);if(archive!=null)archiveSelection() else selectionMenu()}}};true}
     }
     private fun activate(item:Item){
-        if(busy)return
+        if(busy||pendingSearchResults)return
         val a=archive
         when{
             selected.isNotEmpty()->toggle(item)
@@ -306,15 +314,16 @@ class MainActivity : Activity() {
         val thumb=ImageView(this@MainActivity).apply{scaleType=ImageView.ScaleType.CENTER_CROP}
         val media=FrameLayout(this@MainActivity).apply{addView(glyph,FrameLayout.LayoutParams(-1,-1));addView(thumb,FrameLayout.LayoutParams(-1,-1));thumb.visibility=View.GONE}
         val label=text("",14f,ink,true).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END}
-        val detail=text("",11f,muted).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END}
+        val detail=text("",12f,muted).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END}
+        val parentLine=text("",12f,muted).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.MIDDLE;visibility=View.GONE}
         val overflow=toolbarIcon("⋮","Item actions"){}
         init{
             orientation=if(grid)VERTICAL else HORIZONTAL;gravity=if(grid)Gravity.CENTER else Gravity.CENTER_VERTICAL
             setPadding(dp(10),dp(9),dp(8),dp(9));minimumHeight=dp(if(grid)142 else 64)
             addView(media,LayoutParams(dp(if(grid)64 else 42),dp(if(grid)64 else 42)).apply{if(grid)bottomMargin=dp(6) else marginEnd=dp(12)})
-            val labels=column().apply{addView(label);addView(detail.apply{setPadding(0,dp(4),0,0)})}
+            val labels=column().apply{addView(label);addView(detail.apply{setPadding(0,dp(4),0,0)});addView(parentLine.apply{setPadding(0,dp(3),0,0)})}
             if(grid){label.gravity=Gravity.CENTER;detail.gravity=Gravity.CENTER;addView(labels,LayoutParams(-1,-2))}
-            else{addView(labels,LayoutParams(0,-2,1f));addView(overflow,LayoutParams(dp(44),dp(44)));overflow.isFocusable=false}
+            else{addView(labels,LayoutParams(0,-2,1f));addView(overflow,LayoutParams(dp(48),dp(48)));overflow.isFocusable=false}
         }
         fun bind(item:Item){
             val chosen=item.path in selected
@@ -322,14 +331,17 @@ class MainActivity : Activity() {
             glyph.item=item;glyph.chosen=chosen;glyph.invalidate()
             thumb.tag=null;thumb.setImageDrawable(null);thumb.visibility=View.GONE
             if(!chosen&&!elevated&&archive==null&&!item.directory&&PickerContract.localMime(item.name).startsWith("image/")){thumb.visibility=View.VISIBLE;thumbnailer.bind(thumb,item.path,item.modified,item.size)}
-            label.text=item.name
-            detail.text=if(item.link)"Symbolic link" else if(item.directory)"Folder" else size(item.size)+if(query.isNotBlank()||recursive||category.isNotEmpty())" · "+File(item.path).parent.orEmpty().removePrefix(sharedRoot()).ifBlank{"/"} else " · "+extension(item.name).uppercase(Locale.ROOT).ifEmpty{"File"}
+            label.text=if(pendingSearchResults)item.name else highlightFilename(item.name,query,accent)
+            detail.text=if(item.link)"Symbolic link" else if(item.directory)"Folder" else size(item.size)+" · "+extension(item.name).uppercase(Locale.ROOT).ifEmpty{"File"}
+            val showPath=archive==null&&(query.isNotBlank()||recursive||category.isNotEmpty())
+            parentLine.visibility=if(showPath)View.VISIBLE else View.GONE
+            if(showPath)parentLine.text=File(item.path).parent.orEmpty().removePrefix(sharedRoot()).ifBlank{"/"}
             overflow.text=if(chosen)"✓" else "⋮";overflow.contentDescription="Actions for "+item.name
-            overflow.setOnClickListener{if(busy)return@setOnClickListener;if(selected.isNotEmpty())toggle(item) else itemMenu(item)}
+            overflow.setOnClickListener{if(busy||pendingSearchResults)return@setOnClickListener;if(selected.isNotEmpty())toggle(item) else itemMenu(item)}
         }
     }
     private inner class BrowserAdapter:BaseAdapter(){
-        override fun getCount()=items.size+if(items.size<total)1 else 0
+        override fun getCount()=items.size+if(items.size<total&&!pendingSearchResults)1 else 0
         override fun getItem(position:Int)=items.getOrNull(position)
         override fun getItemId(position:Int)=position.toLong()
         override fun getViewTypeCount()=2
@@ -350,7 +362,7 @@ class MainActivity : Activity() {
         val rootLabel=if(root==filesDir.canonicalPath)"App files" else if(root==sharedRoot())"Internal storage" else File(root).name
         titleText.text=if(a==null&&query.isNotBlank())"Search results" else if(a!=null)if(a.prefix.isEmpty())a.item.name else a.prefix.substringAfterLast('/') else if(category=="recent")"Recent files" else if(category.isNotEmpty())category.replaceFirstChar{it.uppercase()} else if(current==root)rootLabel else File(current).name
         crumbs.removeAllViews()
-        fun crumb(label:String,click:()->Unit){crumbs.addView(text(label,13f,accent,true).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(9),0,dp(9),0);minHeight=dp(44);setOnClickListener{click()}})}
+        fun crumb(label:String,click:()->Unit){crumbs.addView(text(label,13f,accent,true).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(9),0,dp(9),0);minHeight=dp(48);setOnClickListener{click()}})}
         fun separator(){crumbs.addView(text("›",17f,muted))}
         if(a!=null){
             crumb(a.item.name){a.prefix="";resetSearch();load()}
@@ -365,8 +377,11 @@ class MainActivity : Activity() {
         val message=when{elevated&&!shizuku.active->"Shizuku disconnected · tap to reconnect";!elevated&&!isGranted()->"Enable all-files access to browse your device";requestedShizuku->"Shizuku · ${shizuku.status()}";else->""}
         banner.visibility=if(message.isEmpty())View.GONE else View.VISIBLE;banner.text=message
     }
-    private fun execute(req:JSONObject, privileged:Boolean=elevated):JSONObject =
-        response(if(privileged)shizuku.execute(req.toString()) else NativeCore.execute(req.toString(),false))
+    private fun invalidateLocalIndex(){runCatching{NativeCore.execute(request("index_invalidate").toString(),false)}}
+    private fun execute(req:JSONObject, privileged:Boolean=elevated):JSONObject {
+        try{return response(if(privileged)shizuku.execute(req.toString()) else NativeCore.execute(req.toString(),false))}
+        finally{if(privileged&&req.optString("op") in setOf("mkdir","touch","rename","delete","copy","move","split","join","write_text"))invalidateLocalIndex()}
+    }
     private fun <T> task(label:String,blocking:Boolean=true,job:()->T,success:(T)->Unit,fail:((String)->Unit)?=null){
         if(busy){if(!blocking)pendingRefresh=true;else toast("Another operation is running");return}
         busy=true;progress.visibility=View.VISIBLE;countText.text=label
@@ -398,7 +413,7 @@ class MainActivity : Activity() {
     private fun searchFiles(more:Boolean,partial:Boolean=false){
         if((more||partial)&&searchJob!=null)return
         if(more&&searchIndexing)return
-        if(!more&&!partial){motion.reset(list);motion.reset(emptyView);cancelSearch();items.clear();selected.clear();total=0;searchOffset=0;error="";truncated=false}
+        if(!more&&!partial){motion.reset(list);motion.reset(emptyView);cancelSearch();pendingSearchResults=true;selected.clear();searchOffset=0;error="";truncated=false}
         val gen=searchSerial.get();val term=query;val mode=elevated;val location=current;val base=root;val access=isGranted()||mode
         val scope=searchAll;val order=sort;val showHidden=hidden;val offset=searchOffset
         if(!partial){searchBusy=true;updateHeader();renderList()}
@@ -421,13 +436,23 @@ class MainActivity : Activity() {
                     val top=list.getChildAt(0)?.top?:0
                     val wasIndexing=searchIndexing
                     searchIndexing=result.optBoolean("indexing");searchScanned=result.optInt("scanned")
-                    val nextTotal=result.getInt("total");val changed=!partial||nextTotal!=total||wasIndexing!=searchIndexing||found!=items
+                    val nextTotal=result.getInt("total")
+                    // Preserve previous rows while an empty progressive generation
+                    // is still scanning. They stay visibly dimmed and inert.
+                    if(pendingSearchResults&&found.isEmpty()&&searchIndexing&&items.isNotEmpty()){
+                        searchBusy=false;searchJob=null;renderList(false)
+                        searchHandler.postDelayed(searchPoll,SearchTiming.poll(true,searchScanned,searchConstrained()))
+                        return@runOnUiThread
+                    }
+                    val replacing=pendingSearchResults
+                    pendingSearchResults=false
+                    val changed=replacing||!partial||nextTotal!=total||wasIndexing!=searchIndexing||found!=items
                     if(!more){items.clear();searchOffset=0}
                     items.addAll(found);searchOffset=result.optInt("next_offset",searchOffset+array.length());total=if(!searchIndexing&&searchOffset>=nextTotal)items.size else nextTotal;truncated=result.optBoolean("truncated");searchBusy=false;searchJob=null;error=""
-                    if(changed){renderList();if(!more&&!partial)list.setSelection(0) else if(partial&&anchor!=null){val pos=items.indexOfFirst{it.path==anchor};if(pos>=0){if(list is ListView)(list as ListView).setSelectionFromTop(pos,top) else list.setSelection(pos)}}}
+                    if(changed){renderList();if(!more&&(!partial||replacing))list.setSelection(0) else if(partial&&anchor!=null){val pos=items.indexOfFirst{it.path==anchor};if(pos>=0){if(list is ListView)(list as ListView).setSelectionFromTop(pos,top) else list.setSelection(pos)}}}
                     if(searchIndexing){if(items.isEmpty())emptyView.text="Scanning storage…\n$searchScanned entries checked";searchHandler.postDelayed(searchPoll,SearchTiming.poll(items.isEmpty(),searchScanned,searchConstrained()))}
                 }
-            }catch(e:Exception){runOnUiThread{if(searchSerial.get()==gen&&!isFinishing&&!isDestroyed){searchBusy=false;searchIndexing=false;searchJob=null;error=e.message?:"Search failed";renderList()}}}
+            }catch(e:Exception){runOnUiThread{if(searchSerial.get()==gen&&!isFinishing&&!isDestroyed){searchBusy=false;searchIndexing=false;searchJob=null;pendingSearchResults=false;items.clear();total=0;error=e.message?:"Search failed";renderList()}}}
         }
     }
     private fun storageVolumes():List<String>{
@@ -440,6 +465,7 @@ class MainActivity : Activity() {
     private fun load(more:Boolean=false){
         if(archive==null&&query.isNotBlank()){searchFiles(more);return}
         if(searchBusy||searchIndexing||searchJob!=null)cancelSearch()
+        pendingSearchResults=false
         if(busy){pendingRefresh=true;return}
         val a=archive;val requestedPath=current;val requestedMode=elevated;val prefix=a?.prefix;val requestedCategory=category;val requestedQuery=query
         val place=MotionPlace("$requestedMode|$requestedCategory|$recursive|$requestedPath|${a?.working}|$prefix",if(a==null)requestedPath else a.working+"/"+prefix.orEmpty())
@@ -466,18 +492,20 @@ class MainActivity : Activity() {
             }
         },{message->error=message;renderList()})
     }
-    private fun renderList(){
+    private fun renderList(rebind:Boolean=true){
         if(!::list.isInitialized)return
-        (list.adapter as BaseAdapter).notifyDataSetChanged()
-        countText.text=if(searchBusy&&items.isEmpty())"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else if(searchIndexing)"$total · indexing" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
+        list.alpha=if(pendingSearchResults).55f else 1f
+        list.isEnabled=!pendingSearchResults
+        if(rebind)(list.adapter as BaseAdapter).notifyDataSetChanged()
+        countText.text=if(pendingSearchResults||searchBusy&&items.isEmpty())"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else if(searchIndexing)"$total · indexing" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
         emptyView.text=if(error.isNotBlank())"Unable to open\n$error" else if(searchIndexing)"Scanning storage…\n${searchScanned} entries checked" else if(query.isNotBlank())"No matching files" else "This folder is empty"
         emptyView.visibility=if(items.isEmpty()&&!busy&&!searchBusy)View.VISIBLE else View.GONE
-        progress.visibility=if(busy||searchBusy)View.VISIBLE else View.GONE
+        progress.visibility=if(busy||searchBusy||pendingSearchResults)View.VISIBLE else View.GONE
         renderActions()
     }
     private fun renderActions(){
         if(!::actions.isInitialized)return
-        val show=!busy&&!searchBusy&&(selected.isNotEmpty()||clipboard!=null||archive!=null)
+        val show=!busy&&!searchBusy&&!pendingSearchResults&&(selected.isNotEmpty()||clipboard!=null||archive!=null)
         if(!show){
             motion.show(actions,false)
             if(actionsKey.isNotEmpty()){actions.removeAllViews();actionsKey=""}
@@ -628,7 +656,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.5").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.6").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()
@@ -722,6 +750,7 @@ class MainActivity : Activity() {
         if(packed)general.addAll(listOf(SheetAction("Compress","archive"){compress(listOf(item))},SheetAction("Copy","copy"){copyItems(listOf(item),false)},SheetAction("Cut","cut"){copyItems(listOf(item),true)}))
         if(item.directory)general.add(SheetAction("Open folder","folder"){go(item.path)})
         else general.addAll(listOf(SheetAction("Open with…","open"){open(item,false)},SheetAction("Share","share"){open(item,true)}))
+        if(query.isNotBlank()||recursive||category.isNotEmpty())File(item.path).parent?.let{parent->general.add(SheetAction("Open containing folder","folder"){go(parent)})}
         general.add(SheetAction("Select multiple","select"){toggle(item)})
         val management=mutableListOf(SheetAction("Rename","edit"){rename(item)},SheetAction("Information","info"){properties(item)})
         if(!item.directory){
@@ -885,6 +914,7 @@ class MainActivity : Activity() {
                 level.setSelection(options.indexOfFirst{it.first=="Balanced"}.coerceAtLeast(0));level.isEnabled=options.size>1
                 passwordHint.text=if(next.encrypted)"Optional · AES-256 content encryption" else "This format does not support passwords."
                 encryptionInfo.visibility=if(next.encrypted)View.VISIBLE else View.GONE
+                encryptionInfo.text=if(next==ArchiveFormat.SEVEN_Z)"With a password, 7z also encrypts file names." else "File names are not encrypted."
                 // Never silently discard a previously entered password.
                 password.isEnabled=next.encrypted||password.text.isNotEmpty()
                 if(!next.encrypted&&password.text.isNotEmpty())password.error="Clear password or choose ZIP / 7z."
@@ -985,13 +1015,15 @@ class MainActivity : Activity() {
         if(a.elevatedOrigin){showError("Copy this archive to local storage before editing.");return}
         if(extension(a.item.name) !in setOf("zip","7z")){showError("ZIP and 7z editing is supported.");return}
         req.put("path",a.working).put("password",a.password)
-        task("Rebuilding archive",true,{execute(req,false)},{d->toast("Archive updated · backup saved");load();AlertDialog.Builder(this).setTitle("Archive updated").setMessage("Original backup: "+d.optString("backup")).setPositiveButton("Close",null).show()})
+        task("Rebuilding archive",true,{execute(req,false)},{d->toast("Archive updated · backup saved");load();AlertDialog.Builder(this).setTitle("Archive updated").setMessage("Original backup: "+d.optString("backup")+"\n\nThe archive was recompressed. Some member metadata or timestamps may differ.").setPositiveButton("Close",null).show()})
     }
     private fun openMember(a:ArchiveSession,item:Item,share:Boolean){
         task("Preparing archive member",true,{
             val folder=File(cacheDir,"handoff/"+UUID.randomUUID());if(!folder.mkdirs())throw java.io.IOException("Cannot prepare member")
-            execute(request("archive_extract","path" to a.working,"destination" to folder.absolutePath,"name" to "contents","password" to a.password,"members" to JSONArray(listOf(item.path))),false)
-            HandoffProvider.uriFor(this,File(File(folder,"contents"),item.path))
+            try{
+                execute(request("archive_extract","path" to a.working,"destination" to folder.absolutePath,"name" to "contents","password" to a.password,"members" to JSONArray(listOf(item.path))),false)
+                HandoffProvider.uriFor(this,File(File(folder,"contents"),item.path))
+            }catch(e:Exception){folder.deleteRecursively();throw e}
         },{uri->launchHandoff(item,uri,share)})
     }
     private fun splitFile(item:Item){inputDialog("Split into raw .001 volumes","100","Part size in MiB"){v->
@@ -1000,12 +1032,32 @@ class MainActivity : Activity() {
     }}
     private fun editText(item:Item){
         val privileged=elevated
-        task("Reading text",true,{execute(request("read_text","path" to item.path),privileged).getString("text")},{original->
-            val field=EditText(this).apply{setText(original);gravity=Gravity.TOP;inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE;minLines=12;setTypeface(Typeface.MONOSPACE);textSize=13f}
+        task("Reading text",true,{
+            val original=if(privileged)android.os.ParcelFileDescriptor.AutoCloseInputStream(shizuku.openFile(item.path)).use{TextTransport.read(it)}
+            else execute(request("read_text","path" to item.path),false).getString("text")
+            original to TextTransport.sha256(original)
+        },{(original,digest)->
+            val field=EditText(this).apply{setText(original);gravity=Gravity.TOP;inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE;minLines=12;setTypeface(Typeface.MONOSPACE);textSize=13f;isSaveEnabled=false}
             val scroller=ScrollView(this).apply{addView(field)}
-            AlertDialog.Builder(this).setTitle(item.name).setView(scroller).setPositiveButton("Save backup & replace"){_,_->
-                task("Saving text",true,{execute(request("write_text","path" to item.path,"original" to original,"text" to field.text.toString()),privileged)},{d->toast("Saved · backup created");load()})
-            }.setNegativeButton("Cancel",null).show()
+            val dialog=AlertDialog.Builder(this).setTitle(item.name).setView(scroller).setPositiveButton("Save backup & replace",null).setNegativeButton("Cancel",null).create()
+            dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                val edited=field.text.toString()
+                val bytes=runCatching{TextTransport.bytes(edited)}.getOrElse{field.error=it.message?:"Invalid UTF-8";return@setOnClickListener}
+                dialog.dismiss()
+                task("Saving text",true,{
+                    if(privileged){
+                        val stage=File(cacheDir,"text/"+UUID.randomUUID());if(!stage.mkdirs())throw java.io.IOException("Cannot prepare text")
+                        val staged=File(stage,"content")
+                        try{
+                            staged.writeBytes(bytes)
+                            android.os.ParcelFileDescriptor.open(staged,android.os.ParcelFileDescriptor.MODE_READ_ONLY).use{fd->
+                                response(shizuku.writeText(item.path,digest,fd))
+                            }
+                        }finally{stage.deleteRecursively();invalidateLocalIndex()}
+                    }else execute(request("write_text","path" to item.path,"original_sha256" to digest,"text" to edited),false)
+                },{toast("Saved · backup created");load()})
+            }}
+            dialog.show()
         })
     }
     private fun passwordPrompt(submit:(String)->Unit){
@@ -1131,8 +1183,9 @@ class MainActivity : Activity() {
                 val folder=File(base,UUID.randomUUID().toString())
                 if(!folder.mkdirs())throw java.io.IOException("Unable to prepare file for handoff")
                 val out=File(folder,item.name)
-                val descriptor=shizuku.openFile(item.path)
-                response(NativeCore.stageFile(descriptor.detachFd(),out.absolutePath));out
+                try{val descriptor=shizuku.openFile(item.path)
+                    response(NativeCore.stageFile(descriptor.detachFd(),out.absolutePath));out
+                }catch(e:Exception){folder.deleteRecursively();throw e}
             }else{
                 File(execute(request("open","path" to item.path),false).getString("path"))
             }

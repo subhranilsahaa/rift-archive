@@ -63,6 +63,8 @@ class ShizukuBridge(private val context: Context, private val changed: () -> Uni
     }
     fun execute(req: String): String = remote?.execute(req) ?: throw IOException("Shizuku disconnected; reconnect first")
     fun openFile(path: String): ParcelFileDescriptor = remote?.openFile(path) ?: throw IOException("Shizuku disconnected")
+    fun writeText(path:String,originalSha256:String,text:ParcelFileDescriptor):String =
+        remote?.writeText(path,originalSha256,text) ?: throw IOException("Shizuku disconnected")
     fun close() {
         Shizuku.removeBinderReceivedListener(received)
         Shizuku.removeBinderDeadListener(dead)

@@ -28,11 +28,12 @@ class HandoffProvider : ContentProvider() {
             val editor=prefs.edit()
             prefs.all.forEach { (key,value)->
                 val stamp=(value as? String)?.substringBefore('|')?.toLongOrNull()?:0
-                if(now-stamp>24*60*60*1000L)editor.remove(key)
+                if(now-stamp>StageCleanup.TTL)editor.remove(key)
             }
             val result=files.mapIndexed{index,file->
                 val canonical=response(NativeCore.execute(request("open","path" to file.absolutePath).toString(),false)).getString("path")
                 // New records encode names losslessly, including pipe characters.
+                StageCleanup.touchHandoff(context.cacheDir,File(canonical),now)
                 val token=UUID.randomUUID().toString()
                 val mime=mimeHints.getOrNull(index)?:PickerContract.localMime(file.name)
                 val stat=android.system.Os.stat(canonical)
@@ -45,14 +46,14 @@ class HandoffProvider : ContentProvider() {
         }
 
     }
-    override fun onCreate() = true
+    override fun onCreate():Boolean {context?.let{StageCleanup.schedule(it.cacheDir)};return true}
     private data class Record(val file:File,val mime:String,val device:Long?,val inode:Long?)
     private fun record(uri:Uri):Record{
         val token=uri.pathSegments.singleOrNull()?:throw FileNotFoundException("Invalid file token")
         val value=context!!.getSharedPreferences("rift_handoffs",Context.MODE_PRIVATE)
             .getString(token,null)?:throw FileNotFoundException("Expired or unknown file token")
         val timestamp=value.substringBefore('|').toLongOrNull()?:0
-        if(System.currentTimeMillis()-timestamp>24*60*60*1000L)throw FileNotFoundException("Expired file token")
+        if(System.currentTimeMillis()-timestamp>StageCleanup.TTL)throw FileNotFoundException("Expired file token")
         val payload=value.substringAfter('|')
         val json=runCatching{org.json.JSONObject(payload)}.getOrNull()
         val path=json?.getString("path")?:payload // compatibility with v0.1/v0.2

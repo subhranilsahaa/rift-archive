@@ -22,12 +22,22 @@ class PrivilegedFileService(context: Context) : IFileService.Stub() {
         // or stage a read-only file descriptor in the ordinary app process.
         if (JSONObject(request).optString("op").let{it.startsWith("archive_")||it.startsWith("picker_")})
             return """{"ok":false,"error":"Archive processing must run in the unprivileged app process."}"""
+        if(JSONObject(request).optString("op") in setOf("read_text","write_text"))
+            return """{"ok":false,"error":"Text files must use descriptor transport in Shizuku mode."}"""
         return NativeCore.execute(request, true)
     }
     override fun openFile(path: String): ParcelFileDescriptor {
         authorize()
         val data = response(NativeCore.execute(request("open", "path" to path).toString(), true))
         return ParcelFileDescriptor.adoptFd(NativeCore.openReadFd(data.getString("path")))
+    }
+    override fun writeText(path:String,originalSha256:String,text:ParcelFileDescriptor):String {
+        // The descriptor is closed even when authorization or decoding fails.
+        ParcelFileDescriptor.AutoCloseInputStream(text).use{input->
+            authorize()
+            val content=TextTransport.read(input)
+            return NativeCore.execute(request("write_text","path" to path,"original_sha256" to originalSha256,"text" to content).toString(),true)
+        }
     }
     override fun destroy() {
         val caller = Binder.getCallingUid()

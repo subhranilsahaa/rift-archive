@@ -7,6 +7,11 @@ set -euo pipefail
 P="$(cd "$(dirname "$0")/.." && pwd)"
 B="${RIFT_BUILD_DIR:-$P/.manual-build}"
 D="$B/deps"
+# Read the single source of version truth, including the Shizuku service ABI.
+VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*$/\1/p' "$P/app/build.gradle.kts")"
+VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*$/\1/p' "$P/app/build.gradle.kts")"
+[[ "$VERSION_CODE" =~ ^[0-9]+$ && "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Gradle version"; exit 1; }
+APK="$B/Rift-Archive-$VERSION_NAME.apk"
 JDK="${JAVA_HOME:?Set JAVA_HOME to JDK 17}"
 SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Set ANDROID_SDK_ROOT}}"
 TOOLS="$SDK/build-tools/35.0.0"
@@ -29,12 +34,12 @@ mkdir -p "$B/gen/dev/rift/archive" "$B/classes" "$B/dex"
 [[ -f "$P/app/src/main/jniLibs/arm64-v8a/librift_core.so" ]] || { echo "Run scripts/build-native.sh first"; exit 1; }
 sed 's/<manifest xmlns:android=/<manifest package="dev.rift.archive" xmlns:android=/; s/\${applicationId}/dev.rift.archive/g' "$P/app/src/main/AndroidManifest.xml" > "$B/AndroidManifest.xml"
 "$TOOLS/aidl" --lang=java -p"$SDK/platforms/android-35/framework.aidl" -I"$P/app/src/main/aidl" -o"$B/gen" "$P/app/src/main/aidl/dev/rift/archive/IFileService.aidl"
-cat > "$B/gen/dev/rift/archive/BuildConfig.java" <<'JAVA'
+cat > "$B/gen/dev/rift/archive/BuildConfig.java" <<JAVA
 package dev.rift.archive;
-public final class BuildConfig { public static final boolean DEBUG = true; public static final int VERSION_CODE=7; }
+public final class BuildConfig { public static final boolean DEBUG = true; public static final int VERSION_CODE=$VERSION_CODE; }
 JAVA
 "$TOOLS/aapt2" compile --dir "$P/app/src/main/res" -o "$B/res.zip"
-"$TOOLS/aapt2" link -I "$ANDROID" --manifest "$B/AndroidManifest.xml" --java "$B/gen" --min-sdk-version 26 --target-sdk-version 34 --version-code 8 --version-name 0.3.5 -o "$B/base.apk" "$B/res.zip"
+"$TOOLS/aapt2" link -I "$ANDROID" --manifest "$B/AndroidManifest.xml" --java "$B/gen" --min-sdk-version 26 --target-sdk-version 34 --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" -o "$B/base.apk" "$B/res.zip"
 CLASSPATH="$ANDROID:$STD:$D/annotation.jar:$D/api/classes.jar:$D/provider/classes.jar:$D/shared/classes.jar:$D/aidl/classes.jar"
 find "$B/gen" -name '*.java' -print0 | xargs -0 "$JDK/bin/javac" -source 17 -target 17 -cp "$CLASSPATH" -d "$B/classes"
 "$JDK/bin/java" -Xmx2g -cp "$KOTLIN/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -jvm-target 17 -classpath "$CLASSPATH:$B/classes" -d "$B/classes" "$P/app/src/main/java/dev/rift/archive/"*.kt
@@ -56,6 +61,6 @@ if [[ ! -f "$KEY" ]]; then
   mkdir -p "$(dirname "$KEY")"
   "$JDK/bin/keytool" -genkeypair -keystore "$KEY" -storepass android -alias androiddebugkey -keypass android -dname "CN=Rift Debug,O=Rift,C=IN" -keyalg RSA -keysize 2048 -validity 10000
 fi
-"$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android --out "$B/Rift-Archive-0.3.5.apk" "$B/aligned.apk"
-"$TOOLS/apksigner" verify --verbose "$B/Rift-Archive-0.3.5.apk"
-printf '\nBuilt %s\n' "$B/Rift-Archive-0.3.5.apk"
+"$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android --out "$APK" "$B/aligned.apk"
+"$TOOLS/apksigner" verify --verbose "$APK"
+printf '\nBuilt %s\n' "$APK"

@@ -422,6 +422,9 @@ impl<W: Write + Seek> SevenZWriter<W> {
                 }
             }
         }
+        // Rift: an AES-encrypted header must never fall back to plaintext
+        // just because its compressed representation is larger.
+        let header_encrypted = methods.iter().any(|conf| conf.method.id() == SevenZMethod::AES256SHA256.id());
         methods.push(SevenZMethodConfiguration::new(SevenZMethod::LZMA));
 
         let methods = Arc::new(methods);
@@ -439,7 +442,7 @@ impl<W: Write + Seek> SevenZWriter<W> {
 
         let compress_crc = compressed.crc_value();
         let compress_size = *compressed.bytes_written;
-        if compress_size as u64 + 20 >= size {
+        if !header_encrypted && compress_size as u64 + 20 >= size {
             // compression made it worse. Write raw data
             header.write_all(&raw_header)?;
             return Ok(());
