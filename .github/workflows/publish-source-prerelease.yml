@@ -1,0 +1,37 @@
+name: Publish Rift v0.3.9 source pre-release
+on:
+  push:
+    branches: ['release/publish-v0.3.9']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET: 'e025ca96717ce94991a076151d7579fd941277d8'
+    steps:
+      - name: Publish verified source release
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$TARGET"
+          if gh release view v0.3.9 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to overwrite.'
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          ## Changes
+          - Tap an APK or APKS bundle to install it through Android's PackageInstaller. The file actions menu has separate Install, Browse and Extract actions.
+          - Android's unknown-source permission and mandatory user confirmation remain in place. The Android system validates APK signatures and compatibility.
+          - APKS component selection recommends a universal APK or compatible ABI splits for one recognizable base. Ambiguous multi-variant bundles require the user to select components. Multiple loose APK files may be installed together as one split package.
+          - Stream selected packages into installer sessions instead of extracting files to shared storage. Original APK/APKS contents remain untouched.
+          - Preserve read-only APK/APKS browsing, extraction and integrity testing. No changes to indexed search, gestures or general file operations.
+
+          ## Validation
+          Android ARM64 and x86_64 build passed. 18 Rust test cases, 72 motion/gesture assertions, 13 Recent-listing assertions, 5 dismissal scope assertions and 24 APK/APKS inspection/routing checks passed. Device-specific permission and installer UI can vary by Android version and OEM.
+
+          ## Distribution
+          Source-only pre-release. The signed APK is provided privately with the same development certificate as the private v0.3.8 build; do not use CI's differently signed debug artifact as an in-place upgrade.
+          NOTES
+          gh release create v0.3.9 --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title 'Rift v0.3.9 — APK and APKS installer (source preview)' --prerelease --latest=false --notes-file "$RUNNER_TEMP/notes.md"
