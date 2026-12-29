@@ -402,14 +402,14 @@ class PickerActivity:Activity(){
                 RecentPipeline.load(this,vols,showHidden,cancellation,accept={PickerContract.matches(PickerContract.recentMime(it.name,requestedTypes),requestedTypes)}){snapshot,complete->
                     runOnUiThread{
                         if(serial.get()!=gen||isDestroyed||isFinishing||!recent||lastQuery.isNotBlank()||tree!=null)return@runOnUiThread
-                        val anchor=rows.getOrNull(list.firstVisiblePosition)?.id;val top=list.getChildAt(0)?.top?:0
+                        val pos=list.firstVisiblePosition;val anchor=if(pos>0)rows.getOrNull(pos)?.id else null;val top=list.getChildAt(0)?.top?:0
                         val count=maxOf(RecentListing.PAGE_SIZE,rows.size,anchor?.let{snapshot.indexOf(it)+1}?:0)
                         recentSnapshot=snapshot;recentRefreshing=!complete
                         rows.clear();rows.addAll(recentEntries(snapshot,count,vols));nativeOffset=rows.size;total=snapshot.total
                         truncated=snapshot.page(0).truncated;busy=rows.isEmpty()&&!complete;pendingSearchResults=false
                         refreshRows()
                         val at=anchor?.let{snapshot.indexOf(it)}?:-1
-                        if(at>=0){if(list is ListView)(list as ListView).setSelectionFromTop(at,top) else list.setSelection(at)}
+                        if(at>=0){if(list is ListView)(list as ListView).setSelectionFromTop(at,top) else list.setSelection(at)}else if(pos<=0)list.setSelection(0)
                         val previous=presentedPlace;presentedPlace=place
                         if(previous!=null&&previous.key!=place.key)motion.folder(if(rows.isEmpty())empty else list,MotionPolicy.direction(previous.path,place.path))
                     }

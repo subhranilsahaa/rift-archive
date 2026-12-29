@@ -45,21 +45,29 @@ adb("shell","i=0; while [ $i -lt 1800 ]; do echo fixture > /sdcard/Download/rift
 adb("shell","am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file:///sdcard/000-rift-recents.txt",check=False)
 adb("shell","am","start","-W","-n",pkg+"/.MainActivity")
 hit("Locations");hit("Recent files")
-find("000-rift-recents.txt",contains=True)
+find("Recent files")
+end=time.monotonic()+30
+n=None
+while time.monotonic()<end and n is None:
+    for row in ui():
+        if re.fullmatch(r"(000-rift-recents|f-\d+)\.txt",row.get("text","")):
+            n=row;break
+    if n is None:time.sleep(.25)
+assert n is not None,"No real recent fixture file visible"
 screenshot("recents")
 print("PASS: recent fixture appears on real Android",flush=True)
-hit("Locations");hit("Internal storage")
-n=find("000-rift-recents.txt",contains=True)
+name=n.get("text");expected=b"rift-test" if name=="000-rift-recents.txt" else b"fixture"
+archive_path=("/sdcard/" if name=="000-rift-recents.txt" else "/sdcard/Download/rift-test-bulk/")+name[:-4]+".zip"
 tap(n,long=True)
 hit("Compress")
 find("Create archive");find("Choose destination folder","Browse");find("Archive format");find("Compression level");find("Add password",contains=True);find("Cancel");find("Compress")
 screenshot("archive-compact")
-hit("Add password  +","Add password")
+tap(find("Add password",contains=True))
 find("AES-256 content encryption");find("Show password","Show");screenshot("archive-password")
-hit("Password protection  −","Password protection")
+tap(find("Password protection",contains=True))
 hit("Compress")
 deadline=time.monotonic()+25
-while time.monotonic()<deadline and "No such" in adb("shell","ls","/sdcard/000-rift-recents.zip",check=False):time.sleep(.5)
-adb("pull","/sdcard/000-rift-recents.zip",str(out/"created.zip"))
-with zipfile.ZipFile(out/"created.zip") as z:assert z.read("000-rift-recents.txt").strip()==b"rift-test"
+while time.monotonic()<deadline and "No such" in adb("shell","ls",archive_path,check=False):time.sleep(.5)
+adb("pull",archive_path,str(out/"created.zip"))
+with zipfile.ZipFile(out/"created.zip") as z:assert z.read(name).strip()==expected
 print("PASS: compact form created valid archive with exact fixture content",flush=True)

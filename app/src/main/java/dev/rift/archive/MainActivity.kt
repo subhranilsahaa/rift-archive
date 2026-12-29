@@ -548,7 +548,7 @@ class MainActivity : Activity() {
                     runOnUiThread{
                         if(generation!=recentGeneration||isDestroyed||isFinishing||category!="recent"||elevated||archive!=null||query.isNotBlank())return@runOnUiThread
                         if(busy){pendingRefresh=true;return@runOnUiThread}
-                        val anchor=items.getOrNull(list.firstVisiblePosition)?.path;val top=list.getChildAt(0)?.top?:0
+                        val pos=list.firstVisiblePosition;val anchor=if(pos>0)items.getOrNull(pos)?.path else null;val top=list.getChildAt(0)?.top?:0
                         val count=maxOf(RecentListing.PAGE_SIZE,items.size,anchor?.let{snapshot.indexOf(it)+1}?:0,selected.maxOfOrNull{snapshot.indexOf(it)+1}?:0)
                         val page=snapshot.prefix(count)
                         recentSnapshot=snapshot;recentRefreshing=!complete
@@ -557,7 +557,7 @@ class MainActivity : Activity() {
                         listingOffset=page.size;total=snapshot.total;truncated=snapshot.page(0).truncated;error=""
                         renderList()
                         val at=anchor?.let{snapshot.indexOf(it)}?:-1
-                        if(at>=0){if(list is ListView)(list as ListView).setSelectionFromTop(at,top) else list.setSelection(at)}
+                        if(at>=0){if(list is ListView)(list as ListView).setSelectionFromTop(at,top) else list.setSelection(at)}else if(pos<=0)list.setSelection(0)
                         val previous=presentedPlace;presentedPlace=place
                         if(previous!=null&&previous.key!=place.key)motion.folder(if(items.isEmpty())emptyView else list,MotionPolicy.direction(previous.path,place.path))
                     }
