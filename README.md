@@ -80,6 +80,7 @@ A dedicated Android GET_CONTENT activity provides single/multiple selection, MIM
 - Reproduce the controlled profiles comparison with `benchmarks/run-profiles.sh`. See [performance results and limitations](docs/PERFORMANCE.md#v033-release-profile-comparison).
 
 ## v0.3.6 audit follow-up
+- [Fresh v0.3.6 engine benchmark (29 December 2026)](docs/PERFORMANCE.md#latest--v036-current-engine-benchmark-29-december-2026): same-host Rust vs Java NIO listing and search measurements, including the slower 10k cached Rust query.
 - Descriptor-based Shizuku text editing, bounded UTF-8 transport, SHA-256 stale-edit check and cache staging cleanup.
 - Preserve archive encryption policy during ZIP/7z edits; encrypted 7z headers no longer fall back to plaintext.
 - Keep previous search rows visible but inactive while replacement results load; highlight filename matches and jump to containing folders.

@@ -1,0 +1,25 @@
+GitHub Actions successful run: https://github.com/subhranilsahaa/rift-archive/actions/runs/52527193055
+Source benchmark runner log (selected environment and output lines):
+rustc 1.88.0 (6b00bc388 2025-06-23)
+Source commit: a077dd1f50da587ade52ecb4c1af6509cb802121
+Tue Dec 29 13:07:52 UTC 2026
+Linux runnervmdxvd2 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+Model name:                              AMD EPYC 9V74 80-Core Processor
+rustc 1.88.0 (6b00bc388 2025-06-23)
+openjdk version "17.0.21.1" 2026-11-17
+=== DIRECTORY ===
+=== SEARCH ===
+Entries: 10000 (+200 directories)
+Rust cold index + query: median=8.634,p95=8.691
+Rust warm indexed query: median=0.199,p95=0.218
+Rust cold progressive response (may be partial): median=0.049,p95=0.057
+Rust cold first matching result (5ms polling): median=5.858,p95=5.889
+Java recursive scan + query: median=29.128,p95=33.171
+Java cached indexed query: median=0.154,p95=0.266
+Entries: 50000 (+200 directories)
+Rust cold index + query: median=37.935,p95=39.597
+Rust warm indexed query: median=0.493,p95=0.516
+Rust cold progressive response (may be partial): median=0.179,p95=0.204
+Rust cold first matching result (5ms polling): median=6.833,p95=7.181
+Java recursive scan + query: median=133.579,p95=135.728
+Java cached indexed query: median=0.754,p95=0.894

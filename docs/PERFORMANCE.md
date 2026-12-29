@@ -1,4 +1,33 @@
-# Directory-list benchmark — Rift 0.2.0
+# Rift performance measurements
+
+## Latest — v0.3.6 current-engine benchmark (29 December 2026)
+
+A fresh successful [GitHub Actions benchmark](https://github.com/subhranilsahaa/rift-archive/actions/runs/52527193055) measured Rift's **current v0.3.6 Rust engine** at source commit `a077dd1f50da587ade52ecb4c1af6509cb802121` (only the benchmark workflow differs from v0.3.6 commit `b407456d3e561ed30924eb2dcb36f4a9e1b0b387`). Raw logged summary: [current-engine-0.3.6-20261229.txt](../benchmarks/results/current-engine-0.3.6-20261229.txt).
+
+Same Ubuntu 24.04 x86-64 hosted runner, reported CPU AMD EPYC 9V74, Rust 1.88.0 optimized release profile, Temurin OpenJDK 17.0.21.1. Both existing comparators run sequentially against identical deterministic disposable fixtures. Each operation has 10 warmups and 25 timed trials with warm filesystem caches; values are median / nearest-rank p95 wall-clock milliseconds. Listing sorts directory-first/name and serializes the first 180 entries; search uses a case-insensitive substring with 1% matching files and serializes up to 256 rows. The Java NIO comparator eagerly reads metadata and uses a cached linear filename search; Rift uses lazy page metadata and an index. This compares complete engine workflows, not programming languages in isolation.
+
+| Workload | Rift Rust median / p95 (ms) | Java NIO median / p95 (ms) | Java/Rift median ratio |
+|---|---:|---:|---:|
+| List 1,000 entries | 1.104 / 1.260 | 5.437 / 6.688 | 4.92× |
+| List 10,000 entries | 5.103 / 5.189 | 29.457 / 35.398 | 5.77× |
+| Search 10,000 files, cold index vs full scan | 8.634 / 8.691 | 29.128 / 33.171 | 3.37× |
+| Search 10,000 files, cached | 0.199 / 0.218 | 0.154 / 0.266 | 0.77× |
+| Search 50,000 files, cold index vs full scan | 37.935 / 39.597 | 133.579 / 135.728 | 3.52× |
+| Search 50,000 files, cached | 0.493 / 0.516 | 0.754 / 0.894 | 1.53× |
+
+Rust progressive (not complete-result latency): 10k initial response 0.049 / 0.057 ms (may be empty), first nonempty match 5.858 / 5.889 ms; 50k initial response 0.179 / 0.204 ms (may be empty), first nonempty match 6.833 / 7.181 ms (5 ms polling). Java won the 10k cached median by 0.045 ms. Ratios above one favor Rift; ratios below one favor Java.
+
+**Limitations:** This is a single host-side engine benchmark, not a measurement of Google Files, AOSP Files, or any individual Android file manager. It excludes Android UI/rendering, JNI/Binder, Shizuku, actual phone storage and thermal effects; cold means a new in-memory index, not a cold disk cache. Host scheduling, implementation and fixture composition may affect results. Use physical-device testing for device-specific claims.
+
+Reproduce on Linux with JDK 17 and Rust 1.88.0:
+```bash
+cargo fetch --locked --manifest-path native/Cargo.toml
+bash benchmarks/run-list.sh
+bash benchmarks/run-search.sh
+```
+Or run the **Engine benchmark** GitHub Actions workflow and inspect the uploaded output.
+
+## Directory-list benchmark — Rift 0.2.0
 
 Measured on the same Linux x86_64 workspace (reported CPU: AMD EPYC 9V74), with optimized Rust 1.88 and OpenJDK 17. This is a **host-side engine microbenchmark**, not an Android/AOSP device benchmark. It excludes JNI, Binder, UI rendering, Android's storage virtualization, device heat and I/O contention.
 
