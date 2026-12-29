@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 18
     env:
       GH_TOKEN: ${{ github.token }}
-      BUILD_RUN: '52585190099'
+      BUILD_RUN: '52586207756'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
