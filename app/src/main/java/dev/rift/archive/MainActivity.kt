@@ -52,7 +52,11 @@ class MainActivity : Activity() {
     private var searchBusy=false
     private var searchAll=true
     private var searchOffset=0
-    private var searchTotal=0
+    private var searchIndexing=false
+    private var searchScanned=0
+    private val searchHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private val searchDebounce=Runnable{if(!isDestroyed&&!isFinishing)load()}
+    private val searchPoll=Runnable{if(!isDestroyed&&!isFinishing&&query.isNotBlank()&&searchIndexing)searchFiles(false,true)}
     private var pausedAt=0L
     private lateinit var breadcrumbBar:LinearLayout
     private lateinit var scopeButton:TextView
@@ -164,9 +168,10 @@ class MainActivity : Activity() {
         if(!::shizuku.isInitialized)return
         if(!elevated && isGranted() && root==filesDir.canonicalPath) {root=sharedRoot();current=root;load()}
         updateHeader()
-        if(pausedAt>0&&android.os.SystemClock.elapsedRealtime()-pausedAt>1500&&!busy&&!elevated){
-            runCatching{NativeCore.execute(request("index_invalidate").toString(),false)}
-            if(category=="recent"||query.isNotBlank())load()
+        if(pausedAt>0&&!busy&&!elevated){
+            val elapsed=android.os.SystemClock.elapsedRealtime()-pausedAt
+            if(elapsed>30_000){runCatching{NativeCore.execute(request("index_invalidate").toString(),false)};if(query.isNotBlank())load()}
+            if(elapsed>1500&&category=="recent"&&query.isBlank())load()
         }
         warmSearch()
     }
@@ -183,7 +188,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         if(::shizuku.isInitialized)shizuku.close()
         runCatching{NativeCore.execute(request("picker_cancel","session" to recentSession,"generation" to recentGeneration).toString(),false)}
-        cancelSearch();searchWorker.shutdownNow();warmWorker.shutdownNow();if(::thumbnailer.isInitialized)thumbnailer.close()
+        searchHandler.removeCallbacksAndMessages(null);cancelSearch();searchWorker.shutdownNow();warmWorker.shutdownNow();if(::thumbnailer.isInitialized)thumbnailer.close()
         worker.shutdown()
         super.onDestroy()
     }
@@ -214,21 +219,19 @@ class MainActivity : Activity() {
         val searchField=row().apply{background=shape(surface,24,line)}
         searchField.addView(toolbarIcon("⌕","Search files"){search.requestFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)},LinearLayout.LayoutParams(dp(40),dp(44)))
         search=EditText(this).apply{
-            hint="Search all files";textSize=14f;isSingleLine=true;setTextColor(ink);setHintTextColor(muted);setPadding(0,dp(5),dp(4),dp(5));background=null;inputType=InputType.TYPE_CLASS_TEXT
+            hint="Search all files";textSize=14f;isSingleLine=true;setTextColor(ink);setHintTextColor(muted);setPadding(0,dp(5),dp(4),dp(5));background=null;inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
-            setOnEditorActionListener{_,_,_->clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken,0);true}
+            setOnEditorActionListener{_,_,_->searchHandler.removeCallbacks(searchDebounce);clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken,0);load();true}
             setOnFocusChangeListener{_,_->updateFab()}
             addTextChangedListener(object:TextWatcher{
-                private val refresh=Runnable{if(!isDestroyed&&!isFinishing)load()}
                 override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
                 override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
-                    removeCallbacks(refresh);val value=s?.toString().orEmpty()
+                    val value=s?.toString().orEmpty()
                     if(query!=value){
                         query=value;selected.clear();cancelSearch()
-                        if(archive==null&&value.isNotBlank()){items.clear();total=0;error="";searchBusy=true;renderList()}
-                        updateHeader();updateFab()
+                        if(archive==null&&value.isNotBlank()){items.clear();total=0;this@MainActivity.error="";search.error=null;searchBusy=true;renderList()}
+                        updateHeader();updateFab();searchHandler.postDelayed(searchDebounce,65)
                     }
-                    postDelayed(refresh,100)
                 }
                 override fun afterTextChanged(s:Editable?){}
             })
@@ -270,7 +273,7 @@ class MainActivity : Activity() {
         list.setOnScrollListener(object:AbsListView.OnScrollListener{
             override fun onScrollStateChanged(view:AbsListView?,state:Int){}
             override fun onScroll(view:AbsListView?,first:Int,visible:Int,n:Int){
-                if(visible>0&&first+visible>=items.size-20&&items.size<total&&!busy&&!searchBusy)list.post{if(items.size<total&&!busy&&!searchBusy)load(true)}
+                if(visible>0&&first+visible>=items.size-20&&items.size<total&&!busy&&!searchBusy&&!searchIndexing)list.post{if(items.size<total&&!busy&&!searchBusy&&!searchIndexing)load(true)}
             }
         });updateFab()
 
@@ -328,12 +331,12 @@ class MainActivity : Activity() {
             return (convertView as? BrowserCell?:BrowserCell(gridMode)).apply{bind(items[position])}
         }
     }
-    private fun resetSearch(){if(query.isNotEmpty()){query="";search.setText("")};search.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken,0)}
+    private fun resetSearch(){cancelSearch();if(query.isNotEmpty()){query="";search.setText("")};search.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken,0)}
     private fun updateHeader(){
         if(!::mode.isInitialized||!::shizuku.isInitialized)return
         val a=archive
         mode.text=if(elevated)"Shizuku" else "Local";mode.setTextColor(if(elevated)accent else muted)
-        mode.background=null
+        mode.background=null;mode.visibility=if(a==null&&query.isNotBlank()&&!elevated)View.GONE else View.VISIBLE
         scopeButton.visibility=if(a==null&&query.isNotBlank())View.VISIBLE else View.GONE;scopeButton.text=if(searchAll)"All storage" else "This folder"
         breadcrumbBar.visibility=if(a!=null||current!=root&&query.isBlank()||category.isNotEmpty()&&query.isBlank())View.VISIBLE else View.GONE
         val rootLabel=if(root==filesDir.canonicalPath)"App files" else if(root==sharedRoot())"Internal storage" else File(root).name
@@ -375,35 +378,48 @@ class MainActivity : Activity() {
         }
     }
     private fun cancelSearch(){
-        val old=searchSerial.getAndIncrement();searchJob?.cancel(true);searchJob=null;searchBusy=false
+        searchHandler.removeCallbacks(searchDebounce);searchHandler.removeCallbacks(searchPoll)
+        val old=searchSerial.getAndIncrement();searchJob?.cancel(true);searchJob=null;searchBusy=false;searchIndexing=false;searchScanned=0
         runCatching{NativeCore.execute(request("picker_cancel","session" to searchSession,"generation" to old).toString(),false)}
     }
     private fun warmSearch(){
         if(!::shizuku.isInitialized||(!isGranted()&&!elevated)||isFinishing||isDestroyed)return
-        val privilege=elevated;val volumes=storageVolumes()
-        warmWorker.submit{runCatching{execute(request("index_warm","root" to root,"index_roots" to JSONArray(volumes)),privilege)}}
+        val privilege=elevated;val base=root
+        warmWorker.submit{runCatching{execute(request("index_warm","root" to base,"index_roots" to JSONArray(storageVolumes()),"progressive" to true),privilege)}}
     }
-    private fun searchFiles(more:Boolean){
-        if(busy){pendingRefresh=true;return}
-        if(more&&searchBusy)return
-        if(!more){cancelSearch();items.clear();selected.clear();total=0;searchOffset=0;searchTotal=0;error="";truncated=false}
-        val gen=searchSerial.get();val term=query;val mode=elevated;val location=current;val volumes=if(isGranted()||elevated)storageVolumes()else listOf(root)
-        val scope=searchAll;searchBusy=true;updateHeader();renderList()
-        val req=when{
-            mode->request("search_tree","root" to root,"path" to location,"index_roots" to JSONArray(volumes),"indexed" to true,"scope_all" to scope,"query" to term,"hidden" to hidden,"sort" to sort,"offset" to if(more)items.size else 0)
-            more->request("picker_page","session" to searchSession,"generation" to gen,"offset" to searchOffset)
-            else->request("picker_begin","root" to root,"path" to location,"session" to searchSession,"generation" to gen,"index_roots" to JSONArray(volumes),"indexed" to true,"scope_all" to scope,"recursive" to true,"include_dirs" to true,"query" to term,"hidden" to hidden,"sort" to sort,"descending" to (sort!="name"),"mime_types" to JSONArray(listOf("*/*")))
-        }
+    private fun searchFiles(more:Boolean,partial:Boolean=false){
+        if((more||partial)&&searchJob!=null)return
+        if(more&&searchIndexing)return
+        if(!more&&!partial){cancelSearch();items.clear();selected.clear();total=0;searchOffset=0;error="";truncated=false}
+        val gen=searchSerial.get();val term=query;val mode=elevated;val location=current;val base=root;val access=isGranted()||mode
+        val scope=searchAll;val order=sort;val showHidden=hidden;val offset=searchOffset
+        if(!partial){searchBusy=true;updateHeader();renderList()}
         searchJob=searchWorker.submit{
             try{
+                if(searchSerial.get()!=gen)return@submit
+                val volumes=if(access)storageVolumes()else listOf(base)
+                val req=when{
+            mode->request("search_tree","root" to base,"path" to location,"index_roots" to JSONArray(volumes),"indexed" to true,"progressive" to true,"scope_all" to scope,"query" to term,"hidden" to showHidden,"sort" to order,"offset" to if(more)offset else 0)
+            more->request("picker_page","session" to searchSession,"generation" to gen,"offset" to offset)
+            else->request("picker_begin","root" to base,"path" to location,"session" to searchSession,"generation" to gen,"index_roots" to JSONArray(volumes),"indexed" to true,"progressive" to true,"scope_all" to scope,"recursive" to true,"include_dirs" to true,"query" to term,"hidden" to showHidden,"sort" to order,"descending" to (order!="name"),"mime_types" to JSONArray(listOf("*/*")))
+                }
                 if(searchSerial.get()!=gen)return@submit
                 val result=execute(req,mode);val array=result.getJSONArray("items");val found=ArrayList<Item>()
                 for(i in 0 until array.length())found.add(Item.from(array.getJSONObject(i)))
                 runOnUiThread{
                     if(searchSerial.get()!=gen||query!=term||current!=location||elevated!=mode||isDestroyed||isFinishing)return@runOnUiThread
-                    items.addAll(found);searchOffset+=array.length();total=result.getInt("total");truncated=result.optBoolean("truncated");searchBusy=false;searchJob=null;renderList();if(!more)list.setSelection(0)
+                    val first=list.firstVisiblePosition
+                    val anchor=items.getOrNull(first)?.path
+                    val top=list.getChildAt(0)?.top?:0
+                    val wasIndexing=searchIndexing
+                    searchIndexing=result.optBoolean("indexing");searchScanned=result.optInt("scanned")
+                    val nextTotal=result.getInt("total");val changed=!partial||nextTotal!=total||wasIndexing!=searchIndexing||found!=items
+                    if(!more){items.clear();searchOffset=0}
+                    items.addAll(found);searchOffset+=array.length();total=nextTotal;truncated=result.optBoolean("truncated");searchBusy=false;searchJob=null;error=""
+                    if(changed){renderList();if(!more&&!partial)list.setSelection(0) else if(partial&&anchor!=null){val pos=items.indexOfFirst{it.path==anchor};if(pos>=0){if(list is ListView)(list as ListView).setSelectionFromTop(pos,top) else list.setSelection(pos)}}}
+                    if(searchIndexing){if(items.isEmpty())emptyView.text="Scanning storage…\n$searchScanned entries checked";searchHandler.postDelayed(searchPoll,if(items.isEmpty())220 else 420)}
                 }
-            }catch(e:Exception){runOnUiThread{if(searchSerial.get()==gen&&!isFinishing&&!isDestroyed){searchBusy=false;searchJob=null;error=e.message?:"Search failed";renderList()}}}
+            }catch(e:Exception){runOnUiThread{if(searchSerial.get()==gen&&!isFinishing&&!isDestroyed){searchBusy=false;searchIndexing=false;searchJob=null;error=e.message?:"Search failed";renderList()}}}
         }
     }
     private fun storageVolumes():List<String>{
@@ -415,7 +431,7 @@ class MainActivity : Activity() {
     }
     private fun load(more:Boolean=false){
         if(archive==null&&query.isNotBlank()){searchFiles(more);return}
-        if(searchBusy||searchJob!=null)cancelSearch()
+        if(searchBusy||searchIndexing||searchJob!=null)cancelSearch()
         if(busy){pendingRefresh=true;return}
         val a=archive;val requestedPath=current;val requestedMode=elevated;val prefix=a?.prefix;val requestedCategory=category;val requestedQuery=query
         if(!more){items.clear();selected.clear();total=0;truncated=false;error="";renderList()}
@@ -428,7 +444,7 @@ class MainActivity : Activity() {
             else->request(if(recursive||category.isNotEmpty())"search_tree" else "list","path" to current,"category" to category,"query" to query,"hidden" to hidden,"sort" to sort,"offset" to if(more)items.size else 0)
         }
         task("Loading files",false,{if(requestedCategory=="recent"&&!more&&!requestedMode)req.put("added_dates",RecentDates.read(this));execute(req,if(a!=null)false else requestedMode)},{d->
-            if(current!=requestedPath||elevated!=requestedMode||archive!==a||a?.prefix!=prefix||category!=requestedCategory||query!=requestedQuery){load();return@task}
+            if(current!=requestedPath||elevated!=requestedMode||archive!==a||a?.prefix!=prefix||category!=requestedCategory||query!=requestedQuery){if(query.isBlank()||archive!=null)load();return@task}
             val array=d.getJSONArray("items");for(i in 0 until array.length())items.add(Item.from(array.getJSONObject(i)))
             total=d.getInt("total");truncated=d.optBoolean("truncated");error="";renderList();if(!more)list.setSelection(0)
         },{message->error=message;renderList()})
@@ -436,8 +452,8 @@ class MainActivity : Activity() {
     private fun renderList(){
         if(!::list.isInitialized)return
         (list.adapter as BaseAdapter).notifyDataSetChanged()
-        countText.text=if(searchBusy)"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
-        emptyView.text=if(error.isNotBlank())"Unable to open\n$error" else if(query.isNotBlank())"No matching files" else "This folder is empty"
+        countText.text=if(searchBusy&&items.isEmpty())"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else if(searchIndexing)"$total · indexing" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
+        emptyView.text=if(error.isNotBlank())"Unable to open\n$error" else if(searchIndexing)"Scanning storage…\n${searchScanned} entries checked" else if(query.isNotBlank())"No matching files" else "This folder is empty"
         emptyView.visibility=if(items.isEmpty()&&!busy&&!searchBusy)View.VISIBLE else View.GONE
         progress.visibility=if(busy||searchBusy)View.VISIBLE else View.GONE
         renderActions()
@@ -512,24 +528,44 @@ class MainActivity : Activity() {
     }
     private fun locations(){
         if(busy)return
-        val browse=column().apply{setPadding(dp(16),dp(12),dp(16),dp(16));setBackgroundColor(surface)}
-        browse.addView(text("Rift",25f,ink,true).apply{setPadding(dp(10),dp(8),0,dp(14))})
+        val browse=column().apply{setPadding(dp(12),dp(10),dp(12),dp(12));setBackgroundColor(surface)}
+        val heading=row().apply{setPadding(dp(12),dp(7),dp(8),dp(13))}
+        heading.addView(text("Rift",25f,ink,true).apply{gravity=Gravity.CENTER_VERTICAL},LinearLayout.LayoutParams(0,dp(42),1f))
         val dlg=android.app.Dialog(this)
-        val scroller=ScrollView(this).apply{addView(browse)}
+        heading.addView(toolbarIcon("×","Close navigation"){dlg.dismiss()},LinearLayout.LayoutParams(dp(38),dp(42)));browse.addView(heading)
+        val scroller=ScrollView(this).apply{isVerticalScrollBarEnabled=false;addView(browse)}
         dlg.setContentView(scroller)
-        fun entry(label:String,action:()->Unit){browse.addView(text(label,16f,ink,true).apply{minHeight=dp(48);gravity=Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(5),dp(12),dp(5));setOnClickListener{dlg.dismiss();action()}})}
-        entry("Recent files"){if(isGranted()||elevated){closeArchive(false);root=sharedRoot();current=root;category="recent";recursive=true;resetSearch();load()}else storagePermission()}
-        entry("Folder locations"){folderLocations()}
-        entry("Choose folder…"){if(elevated){folderLocations()}else startActivityForResult(PickerContract.internalFolder(this,current),102)}
-        entry("Import from device or cloud…"){importFiles()}
-        entry("Appearance"){if(!busy)RiftTheme.dialog(this){recreate()}}
-        entry("Internal storage"){if(isGranted()||elevated){root=sharedRoot();go(root)}else storagePermission()}
-        entry("Downloads"){if(isGranted()||elevated){root=sharedRoot();go("$root/Download")}else storagePermission()}
-        entry("Saved locations"){bookmarks()}
-        browse.addView(text("Browse by type",12f,muted,true).apply{setPadding(dp(14),dp(14),0,dp(6))})
-        for(c in listOf("images","video","audio","documents","archives"))entry(c.replaceFirstChar{it.uppercase()}){if(!isGranted()&&!elevated){storagePermission()}else{closeArchive(false);root=sharedRoot();current=root;category=c;recursive=true;resetSearch();load()}}
-        entry("Storage access"){modeDialog()}
-        dlg.show();dlg.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setLayout(dp(310).coerceAtMost(resources.displayMetrics.widthPixels-dp(30)),-1);setGravity(Gravity.START or Gravity.TOP)}
+        fun group(label:String){
+            browse.addView(View(this).apply{setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)).apply{topMargin=dp(7);bottomMargin=dp(5);marginStart=dp(12);marginEnd=dp(12)})
+            browse.addView(text(label,12f,muted,true).apply{setPadding(dp(14),dp(6),0,dp(4))})
+        }
+        fun entry(symbol:String,label:String,active:Boolean=false,action:()->Unit){
+            val entry=row().apply{
+                minimumHeight=dp(48);setPadding(dp(12),0,dp(10),0)
+                background=shape(if(active)accentSoft else surface,16)
+                contentDescription=label;isClickable=true;isFocusable=true;setOnClickListener{dlg.dismiss();action()}
+            }
+            entry.addView(IconText(this).apply{text=symbol;setTextColor(if(active)accent else muted);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(32),dp(40)))
+            entry.addView(text(label,14f,if(active)accent else ink,active).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(10),0,0,0);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(0,dp(48),1f))
+            browse.addView(entry)
+        }
+        val primary=sharedRoot()
+        val normal=category.isEmpty()&&query.isBlank()&&archive==null
+        entry("recent","Recent files",category=="recent"&&query.isBlank()){if(isGranted()||elevated){closeArchive(false);root=primary;current=root;category="recent";recursive=true;resetSearch();load()}else storagePermission()}
+        entry("storage","Internal storage",normal&&current==primary){if(isGranted()||elevated){root=primary;go(root)}else storagePermission()}
+        entry("download","Downloads",normal&&current=="$primary/Download"){if(isGranted()||elevated){root=primary;go("$root/Download")}else storagePermission()}
+        entry("bookmark","Saved locations"){bookmarks()}
+        entry("folder","Storage locations"){folderLocations()}
+        group("File types")
+        for((c,symbol) in listOf("images" to "image","video" to "video","audio" to "audio","documents" to "document","archives" to "archive")){
+            entry(symbol,c.replaceFirstChar{it.uppercase()},category==c&&query.isBlank()){if(!isGranted()&&!elevated){storagePermission()}else{closeArchive(false);root=primary;current=root;category=c;recursive=true;resetSearch();load()}}
+        }
+        group("Access and settings")
+        entry("folder","Choose folder…"){if(elevated){folderLocations()}else startActivityForResult(PickerContract.internalFolder(this,current),102)}
+        entry("cloud","Import device / cloud"){importFiles()}
+        entry("shield",if(elevated)"Storage access · Shizuku" else "Storage access"){modeDialog()}
+        entry("theme","Appearance"){RiftTheme.dialog(this){recreate()}}
+        dlg.show();dlg.window?.apply{setBackgroundDrawableResource(android.R.color.transparent);setLayout(dp(296).coerceAtMost(resources.displayMetrics.widthPixels-dp(48)),-1);setGravity(Gravity.START or Gravity.TOP)}
     }
     private fun folderLocations(){
         val primary=sharedRoot()
@@ -563,7 +599,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.0").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.1").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()

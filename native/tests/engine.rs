@@ -199,5 +199,19 @@ fn indexed_global_search_matches_nested_and_refreshes(){
     call(json!({"op":"touch","path":sub,"name":"madan-new.pdf"}));
     let mut next=req.clone();next["generation"]=json!(3);assert_eq!(call(next)["total"],3);
     let mut hidden=req.clone();hidden["generation"]=json!(4);hidden["hidden"]=json!(true);assert_eq!(call(hidden)["total"],4);
-    call(json!({"op":"picker_cancel","session":"index-test","generation":4}));
+    // A cold progressive call must return a valid partial snapshot immediately;
+    // complete results converge, regardless of changes to the typed query.
+    call(json!({"op":"index_invalidate"}));
+    for i in 0..2048 {fs::write(sub.join(format!("sample-{i}.dat")),b"x").unwrap();}
+    let mut progressive=req.clone();progressive["generation"]=json!(5);progressive["progressive"]=json!(true);
+    let first=call(progressive.clone());assert!(first["indexing"].is_boolean());assert!(first["total"].as_u64().unwrap()<=3);
+    progressive["generation"]=json!(6);progressive["query"]=json!("MITRA");
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+    loop {
+        let r=call(progressive.clone());
+        if !r["indexing"].as_bool().unwrap(){assert_eq!(r["total"],1);assert!(r["scanned"].as_u64().unwrap()>=2048);break;}
+        assert!(std::time::Instant::now()<deadline,"index never completed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    call(json!({"op":"picker_cancel","session":"index-test","generation":6}));
 }

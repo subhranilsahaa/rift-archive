@@ -49,8 +49,8 @@ pub(super) fn browse(v:&Value,elevated:bool)->Result<Value>{
 pub(super) fn search_tree(v:&Value,elevated:bool)->Result<Value>{
     if v["indexed"].as_bool().unwrap_or(false){
         let cancel=std::sync::atomic::AtomicBool::new(false);
-        let (rows,truncated)=search_index::query(v,elevated,&cancel)?;
-        let mut result=file_page(rows,v);result["truncated"]=json!(truncated);return Ok(result);
+        let search_index::SearchResult{rows,truncated,indexing,scanned}=search_index::query(v,elevated,&cancel)?;
+        let mut result=file_page(rows,v);result["truncated"]=json!(truncated);result["indexing"]=json!(indexing);result["scanned"]=json!(scanned);return Ok(result);
     }
 
     let base=required_path(v,"path",elevated)?;

@@ -17,7 +17,7 @@ struct Session {
     last:Instant,
     snapshot:Option<Snapshot>,
 }
-struct Snapshot {rows:Vec<FileRow>, truncated:bool, options:Value}
+struct Snapshot {rows:Vec<FileRow>, truncated:bool, indexing:bool, scanned:usize, options:Value}
 static SESSIONS:OnceLock<Mutex<HashMap<String,Session>>>=OnceLock::new();
 fn store()->&'static Mutex<HashMap<String,Session>>{SESSIONS.get_or_init(||Mutex::new(HashMap::new()))}
 fn session_id(v:&Value)->Result<&str>{
@@ -108,7 +108,7 @@ fn row_json(r:&FileRow,v:&Value)->Value{
     json!({"name":r.name,"path":r.path.to_string_lossy(),"directory":r.directory,"size":r.size,"modified":r.modified,"added":r.added,"mime":if r.directory{"vnd.android.document/directory"}else{permitted_mime(&r.name,v)}})
 }
 fn result(s:&Snapshot,offset:usize)->Value{
-    json!({"items":s.rows.iter().skip(offset).take(PICK_PAGE).map(|r|row_json(r,&s.options)).collect::<Vec<_>>(),"total":s.rows.len(),"truncated":s.truncated})
+    json!({"items":s.rows.iter().skip(offset).take(PICK_PAGE).map(|r|row_json(r,&s.options)).collect::<Vec<_>>(),"total":s.rows.len(),"truncated":s.truncated,"indexing":s.indexing,"scanned":s.scanned})
 }
 fn scan_one(v:&Value,cancel:&AtomicBool,remaining:&mut usize)->Result<Snapshot>{
     let root=root_path(v)?;
@@ -144,15 +144,15 @@ fn scan_one(v:&Value,cancel:&AtomicBool,remaining:&mut usize)->Result<Snapshot>{
         }
     }
     sorted(&mut rows,v);
-    let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}Ok(Snapshot{rows,truncated,options})
+    let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}Ok(Snapshot{rows,truncated,indexing:false,scanned:0,options})
 }
 fn scan(v:&Value,cancel:&AtomicBool)->Result<Snapshot>{
     if v["indexed"].as_bool().unwrap_or(false){
-        let (mut rows,truncated)=search_index::query(v,false,cancel)?;
+        let search_index::SearchResult{mut rows,truncated,indexing,scanned}=search_index::query(v,false,cancel)?;
         rows.retain(|row|matching(row,v));
         if !matches!(optional(v,"sort"),""|"name")||v["descending"].as_bool().unwrap_or(false){sorted(&mut rows,v);}
         let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}
-        return Ok(Snapshot{rows,truncated,options});
+        return Ok(Snapshot{rows,truncated,indexing,scanned,options});
     }
     let mut budget=MAX_ENTRIES;
     if let Some(roots)=v["roots"].as_array(){
@@ -168,7 +168,7 @@ fn scan(v:&Value,cancel:&AtomicBool)->Result<Snapshot>{
         }
         if successes==0{return Err(invalid("No accessible storage volumes"));}
         sorted(&mut combined,v);
-        let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}Ok(Snapshot{rows:combined,truncated,options})
+        let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}Ok(Snapshot{rows:combined,truncated,indexing:false,scanned:0,options})
     }else{scan_one(v,cancel,&mut budget)}
 }
 pub(super) fn dispatch(v:&Value,elevated:bool)->Result<Value>{

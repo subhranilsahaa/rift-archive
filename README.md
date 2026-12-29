@@ -48,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.0.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.1.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -63,3 +63,8 @@ Preview build, not full ZArchiver parity. Archive editing supports ZIP and 7z by
 
 ## v0.3.0 picker and search
 A dedicated Android GET_CONTENT activity provides single/multiple selection, MIME filtering, list/grid, thumbnail previews, locations, bookmarks, recent files, and fast device-wide indexed filename search. Internal folder selection and import/export workflows are wired into the file manager. Cloud files use Android-authorized provider URIs (Google Drive where available); connected provider trees can be browsed directly if supported. Other apps' system-managed OPEN_DOCUMENT picker is not replaceable by a normal application. AMOLED black and optional wallpaper-based Monet theme settings apply to both screens. See [picker validation and device smoke test](docs/PICKER_VALIDATION.md).
+
+## v0.3.1 search responsiveness
+- Progressive Rust search returns partial matches during cold indexing; common storage folders are prioritized.
+- Warm index reuse, 65 ms search debounce, and background indexing keep typing independent of the filesystem scan.
+- Refined navigation drawer, corrected search field error state and refresh icon. Shizuku, picker, recent files, themes and maximum refresh-rate requests remain supported.

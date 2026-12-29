@@ -35,3 +35,20 @@ Search benchmark (`./benchmarks/run-search.sh`): fixtures contain 10,000 or 50,0
 | 50,000 | 173.577 / 400.555 | 181.651 / 392.737 | 0.977 / 2.097 | 2.244 / 5.492 |
 
 Warm search was 76x/186x quicker than the repeated full Java scan, and about 1.05x/2.30x quicker than the Java cached implementation in this specific run. Cold indexing has a cost and 10k cold Rust was slightly slower in this run. An earlier linear Rust index had warm medians 0.817/3.067 ms; the Java cached comparator won that round. Trigram indexing and sorting once trade cold CPU/memory for faster repeated substring queries. For short queries and exceptionally large filename dictionaries Rift falls back to a linear in-memory scan. Max index: 150,000 visited entries; max posting budget: 5 million entries. User-facing search has a 100 ms debounce and calls JNI; the benchmark excludes this intentional delay. Physical-device comparisons remain required.
+
+## v0.3.1 progressive search (29 December 2026)
+
+Same host fixture and operation as above; 25 measured trials after 10 warmups. Each value is median / p95 in milliseconds. This is an engine-level comparison, not the stock Android Files interface or a mounted Android filesystem.
+
+| Operation | 10,000 files | 50,000 files |
+|---|---:|---:|
+| Java recursive scan + query | 31.082 / 113.039 | 189.884 / 879.973 |
+| Java cached filename search | 0.465 / 2.164 | 2.857 / 11.730 |
+| Rust full cold index + query | 48.899 / 105.854 | 203.564 / 314.310 |
+| Rust warm index search | 0.478 / 2.731 | 0.954 / 1.317 |
+| Rust initial progressive response (may be empty) | 0.259 / 1.779 | 0.205 / 1.092 |
+| Rust first nonempty progressive result (5 ms polling) | 40.378 / 84.849 | 146.269 / 241.430 |
+
+With 50,000 files, the warm Rust query is about 199x faster than rescanning with the benchmark Java implementation, and 3x faster than its cached query. The 10k cached queries are effectively tied; Java's cold complete query won on both fixture sizes, and Java's cold scan also beat the progressive first match on the 10k fixture. The progressive approach improves responsiveness without promising that the first match or completed scan always beats another implementation. Android UI includes the 65 ms debounce, 220–420 ms polling while indexing, JNI/Binder, rendering, device storage latency and other overhead. First response is not first result. The 10k run overlapped part of APK packaging, so timings may include host contention.
+
+Validation: all 12 Rust tests passed with APK and RAR fixtures enabled, including the progressive search regression, in the default parallel test runner. ARM64 and x86_64 Android libraries built; signed APK was verified with the previous certificate. Physical Android device search and UI frame timings are not yet measured.
