@@ -28,7 +28,21 @@ jobs:
           test -x "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
       - run: cargo test --release --locked --manifest-path native/Cargo.toml
       - run: scripts/build-native.sh aarch64-linux-android x86_64-linux-android
-      - run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Assemble Android APK (SDK-only fallback for Maven HTTP 429)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ./gradlew --no-daemon :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/rift-gradle.log"; then
+            exit 0
+          fi
+          grep -q 'Received status code 429' "$RUNNER_TEMP/rift-gradle.log" || exit 1
+          if grep -Eq '^e: |^Compilation failed' "$RUNNER_TEMP/rift-gradle.log"; then exit 1; fi
+          export GRADLE_HOME="$(find "$HOME/.gradle/wrapper/dists/gradle-8.9-bin" -type d -name gradle-8.9 -print -quit)"
+          test -n "$GRADLE_HOME"
+          bash scripts/build-apk.sh
+          version="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*$/\1/p' app/build.gradle.kts)"
+          mkdir -p app/build/outputs/apk/debug
+          cp ".manual-build/Rift-Archive-$version.apk" app/build/outputs/apk/debug/app-debug.apk
       - name: Test motion and gesture policy
         shell: bash
         run: |

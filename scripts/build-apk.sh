@@ -22,7 +22,8 @@ export PATH="$JDK/bin:$PATH"
 mkdir -p "$D"
 for a in api provider shared aidl; do
   if [[ ! -f "$D/$a/classes.jar" ]]; then
-    curl -fLsS --retry 3 "https://repo.maven.apache.org/maven2/dev/rikka/shizuku/$a/13.1.5/$a-13.1.5.aar" -o "$D/$a.aar"
+    artifact="dev/rikka/shizuku/$a/13.1.5/$a-13.1.5.aar"
+    curl -fLsS --retry 1 --max-time 30 "https://repo1.maven.org/maven2/$artifact" -o "$D/$a.aar" || curl -fLsS --retry 2 --max-time 60 "https://maven-central.storage-download.googleapis.com/maven2/$artifact" -o "$D/$a.aar"
     mkdir -p "$D/$a"; unzip -qo "$D/$a.aar" -d "$D/$a"
   fi
 done
