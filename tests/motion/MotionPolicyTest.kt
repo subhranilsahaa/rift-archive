@@ -43,5 +43,11 @@ fun main(){
     check(SheetDragPolicy.commits(40f,1000f,500f,1f))
     check(SheetDragPolicy.commits(120f,0f,500f,1f))
     check(SheetDragPolicy.commits(240f,0f,1000f,2f))
-    println("Passed $checks motion policy combinations + 10 duration/navigation + 14 gesture assertions.")
+    check(MotionPolicy.effects(MotionLevel.FULL,true)==MotionEffects(true,false,false))
+    check(MotionPolicy.effects(MotionLevel.FULL,false)==MotionEffects(true,true,true))
+    check(!MotionPolicy.effects(MotionLevel.REDUCED,true).active)
+    check(MotionPolicy.effects(MotionLevel.REDUCED,false)==MotionEffects(false,true,false))
+    check(!MotionPolicy.effects(MotionLevel.OFF,true).active)
+    check(!MotionPolicy.effects(MotionLevel.OFF,false).active)
+    println("Passed $checks motion policy combinations + 10 duration/navigation + 14 gesture assertions + 6 compositing policy assertions.")
 }

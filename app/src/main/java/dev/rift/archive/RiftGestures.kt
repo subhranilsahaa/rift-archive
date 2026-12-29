@@ -92,16 +92,17 @@ internal class RiftActivityBack(
     onBack:()->Unit
 ) {
     private var preview=false
+    private var previewLevel=MotionLevel.OFF
     private val density=view.resources.displayMetrics.density
     private val callback=RiftBackCallback(window,
         started={
             preview=canPreview()
-            if(preview)motion.reset(view)
+            if(preview){previewLevel=motion.gestureLevel(view);motion.reset(view)}
         },
         progressed={p,left->
-            if(preview)when(motion.gestureLevel(view)){
+            if(preview)when(previewLevel){
                 MotionLevel.FULL->{view.translationX=(if(left)1f else -1f)*24f*density*p;view.scaleX=1f-.035f*p;view.scaleY=view.scaleX}
-                MotionLevel.REDUCED->{view.alpha=1f-.08f*p}
+                MotionLevel.REDUCED->Unit
                 MotionLevel.OFF->Unit
             }
         },
@@ -114,7 +115,7 @@ internal class RiftActivityBack(
         })
 
     private fun restore(animate:Boolean){
-        if(!animate||motion.gestureLevel(view)==MotionLevel.OFF||!view.isAttachedToWindow)motion.reset(view)
+        if(!animate||previewLevel!=MotionLevel.FULL||!view.isAttachedToWindow)motion.reset(view)
         else view.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
             .setDuration(140L).setInterpolator(DecelerateInterpolator()).start()
     }
@@ -140,12 +141,23 @@ internal class RiftActionSheetLayout(
     private var ignoreUntilUp=false
     private var closing=false
     private var predictive=false
+    private var predictiveLevel=MotionLevel.OFF
     private var downX=0f
     private var downY=0f
     private var distance=0f
     private var tracker:VelocityTracker?=null
 
     init { orientation=VERTICAL }
+
+    // Constrain the popup during its FIRST measure instead of relaying it out
+    // after the window has already drawn. ScrollView consumes remaining space.
+    override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int){
+        val mode=View.MeasureSpec.getMode(heightMeasureSpec)
+        val cap=(resources.displayMetrics.heightPixels*.8f).toInt().coerceAtLeast(1)
+        val available=View.MeasureSpec.getSize(heightMeasureSpec)
+        val capped=if(mode==View.MeasureSpec.EXACTLY)heightMeasureSpec else View.MeasureSpec.makeMeasureSpec(if(mode==View.MeasureSpec.AT_MOST)minOf(cap,available)else cap,View.MeasureSpec.AT_MOST)
+        super.onMeasure(widthMeasureSpec,capped)
+    }
 
     private fun mayDrag(e:MotionEvent):Boolean {
         val scroll=scrollingContent?:return true
@@ -182,7 +194,7 @@ internal class RiftActionSheetLayout(
             .setInterpolator(DecelerateInterpolator()).withEndAction{dismissSheet()}.start()
     }
     fun enterWhenReady(){
-        if(!candidate&&!dragging&&!predictive&&!closing)motion.enter(this,yDp=26f,duration=175L,alpha=.88f)
+        if(!candidate&&!dragging&&!predictive&&!closing)motion.enter(this,yDp=26f,duration=175L,complex=true)
     }
 
     override fun dispatchTouchEvent(e:MotionEvent):Boolean {
@@ -242,19 +254,19 @@ internal class RiftActionSheetLayout(
 
     fun predictiveStarted(){
         if(closing)return
-        clearTouch();ignoreUntilUp=false;predictive=true;motion.reset(this)
+        clearTouch();ignoreUntilUp=false;predictive=true;predictiveLevel=motion.gestureLevel(this);motion.reset(this)
     }
     fun predictiveProgress(progress:Float){
         if(!predictive||closing)return
-        when(motion.gestureLevel(this)){
+        when(predictiveLevel){
             MotionLevel.FULL->translationY=height*progress*.9f
-            MotionLevel.REDUCED->alpha=1f-.15f*progress
+            MotionLevel.REDUCED->Unit
             MotionLevel.OFF->Unit
         }
     }
     fun predictiveCancelled(){predictive=false;settle()}
     fun predictiveInvoked(){predictive=false;commit()}
     override fun onDetachedFromWindow(){
-        clearTouch();animate().cancel();super.onDetachedFromWindow()
+        clearTouch();motion.reset(this);super.onDetachedFromWindow()
     }
 }

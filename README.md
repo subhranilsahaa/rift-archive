@@ -48,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.9.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.10.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -103,5 +103,11 @@ A dedicated Android GET_CONTENT activity provides single/multiple selection, MIM
 - APKS sets recommend a universal APK or one recognizable base with compatible ABI splits. Review the proposed components; ambiguous variants need a manual choice. Select multiple APK files from the same package/version to install loose splits together. The original bundle and files are never modified.
 - Validation: bounded bundle inspection, component defaults, traversal and size checks, exact streaming, permission routing and safe installer callback. See `scripts/test-install.sh`.
 
+## v0.3.10 animation frame pacing
+- Start complex view transitions at pre-draw after layout, using translation without full-list or panel alpha/scale compositing. Reduced-motion content transitions are immediate; small controls retain reduced feedback.
+- Predictive-back callbacks snapshot the motion profile once per gesture instead of querying device settings every progress event. Swipe-down dismissal remains scoped to normal single-item actions.
+- Cap action-sheet height during the first measure; do not resize visible content after the first frame. Avoid redundant window refresh-rate attribute assignments on focus changes.
+- Reuse unchanged header/controls and image bindings; speculative index warmup and thumbnails use Android background thread priority. Explicit search, listing and file operations retain their existing priority.
+
 ### Pre-release distribution
-Publish each completed version as a source-only GitHub pre-release with its matching Git tag and validation notes. Deliver the APK privately, signed with the current local development certificate; never publish its key. CI debug artifacts are separately signed.
+Publish each completed version as a GitHub pre-release with its matching Git tag, validated signed APK and validation notes. Retain the current development signing certificate; never publish the keystore. CI debug artifacts are separately signed.

@@ -91,17 +91,23 @@ object PickerContract {
 
 /** Request the fastest supported mode at the current resolution, never a
  * global refresh-rate setting. The OS retains thermal/power control. */
+private val requestedViewRates=java.util.WeakHashMap<View,Float>()
 @Suppress("DEPRECATION")
 fun requestFastDisplay(window:Window,view:View?=null):Float{
     val display=window.decorView.display?:window.windowManager.defaultDisplay
     val current=display.mode
     val best=display.supportedModes.filter{it.physicalWidth==current.physicalWidth&&it.physicalHeight==current.physicalHeight}.maxByOrNull{it.refreshRate}?:current
     val params=window.attributes
-    if(Build.VERSION.SDK_INT>=34){params.preferredDisplayModeId=0;params.preferredRefreshRate=best.refreshRate}
-    else{params.preferredRefreshRate=0f;params.preferredDisplayModeId=best.modeId}
-    if(window.attributes.preferredRefreshRate!=params.preferredRefreshRate||window.attributes.preferredDisplayModeId!=params.preferredDisplayModeId)window.attributes=params
-    // Assign even when LayoutParams instance was modified in place.
-    window.attributes=params
-    if(Build.VERSION.SDK_INT>=35)view?.setRequestedFrameRate(best.refreshRate)
+    val wantedMode=if(Build.VERSION.SDK_INT>=34)0 else best.modeId
+    val wantedRate=if(Build.VERSION.SDK_INT>=34)best.refreshRate else 0f
+    // Capture values BEFORE mutating Window's shared LayoutParams. An
+    // unconditional assignment causes a relayout every time focus returns.
+    if(params.preferredDisplayModeId!=wantedMode||params.preferredRefreshRate!=wantedRate){
+        params.preferredDisplayModeId=wantedMode;params.preferredRefreshRate=wantedRate
+        window.attributes=params
+    }
+    if(Build.VERSION.SDK_INT>=35&&view!=null&&requestedViewRates[view]!=best.refreshRate){
+        view.setRequestedFrameRate(best.refreshRate);requestedViewRates[view]=best.refreshRate
+    }
     return best.refreshRate
 }

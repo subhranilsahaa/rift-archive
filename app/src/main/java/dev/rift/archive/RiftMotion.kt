@@ -10,7 +10,10 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.View
+import android.view.ViewTreeObserver
+import java.util.WeakHashMap
 import android.view.Window
 import android.view.animation.PathInterpolator
 
@@ -27,38 +30,78 @@ internal class RiftMotion(context:Context){
     private val density=app.resources.displayMetrics.density
     private val ease=PathInterpolator(.2f,.82f,.22f,1f)
 
-    private fun level(view:View?=null)=MotionPolicy.level(
-        settings.getString("motion_mode","adaptive")?:"adaptive",
-        ValueAnimator.areAnimatorsEnabled(),lowRam,power?.isPowerSaveMode==true,
-        view==null||!view.isAttachedToWindow||view.isHardwareAccelerated
-    )
+    // Permission/settings checks can perform Binder IPC. Refresh this small
+    // snapshot outside animation-frame callbacks and reuse it while binding rows.
+    private var cachedAt=Long.MIN_VALUE
+    private var cachedLevel=MotionLevel.FULL
+    private val pending=WeakHashMap<View,PendingEnter>()
+    private fun level(view:View?=null):MotionLevel{
+        val now=SystemClock.uptimeMillis()
+        if(cachedAt==Long.MIN_VALUE||now-cachedAt>=500L){
+            cachedAt=now
+            cachedLevel=MotionPolicy.level(settings.getString("motion_mode","adaptive")?:"adaptive",
+                ValueAnimator.areAnimatorsEnabled(),lowRam,power?.isPowerSaveMode==true)
+        }
+        return if(view!=null&&view.isAttachedToWindow&&!view.isHardwareAccelerated)MotionLevel.OFF else cachedLevel
+    }
+
+    /** Run once just before the first frame after layout, and cancel on detach/reset. */
+    private inner class PendingEnter(val view:View,val start:()->Unit):ViewTreeObserver.OnPreDrawListener,View.OnAttachStateChangeListener{
+        private val observer=view.viewTreeObserver
+        fun attach(){observer.addOnPreDrawListener(this);view.addOnAttachStateChangeListener(this);view.invalidate()}
+        fun remove(){if(observer.isAlive)observer.removeOnPreDrawListener(this) else if(view.viewTreeObserver.isAlive)view.viewTreeObserver.removeOnPreDrawListener(this);view.removeOnAttachStateChangeListener(this)}
+        override fun onPreDraw():Boolean{
+            remove()
+            if(pending[view]===this){pending.remove(view);start()}
+            return true
+        }
+        override fun onViewAttachedToWindow(v:View){}
+        override fun onViewDetachedFromWindow(v:View){if(pending[view]===this)pending.remove(view);remove()}
+    }
 
     fun gestureLevel(view:View)=level(view)
 
     fun reset(view:View){
-        view.animate().cancel()
-        view.alpha=1f;view.translationX=0f;view.translationY=0f;view.scaleX=1f;view.scaleY=1f
+        pending.remove(view)?.remove();view.animate().cancel()
+        if(view.alpha!=1f)view.alpha=1f
+        if(view.translationX!=0f)view.translationX=0f
+        if(view.translationY!=0f)view.translationY=0f
+        if(view.scaleX!=1f)view.scaleX=1f
+        if(view.scaleY!=1f)view.scaleY=1f
     }
 
     /** All motion runs at the actual display frame cadence, not a fixed FPS. */
-    fun enter(view:View,xDp:Float=0f,yDp:Float=0f,scale:Float=1f,duration:Long=155L,alpha:Float=.84f){
+    fun enter(view:View,xDp:Float=0f,yDp:Float=0f,scale:Float=1f,duration:Long=155L,alpha:Float=.84f,complex:Boolean=false){
         reset(view)
         val mode=level(view)
-        if(mode==MotionLevel.OFF||!view.isAttachedToWindow||view.visibility!=View.VISIBLE)return
-        view.alpha=if(mode==MotionLevel.REDUCED).92f else alpha
-        if(mode==MotionLevel.FULL){
-            view.translationX=xDp*density
-            view.translationY=yDp*density
-            view.scaleX=scale;view.scaleY=scale
+        val effects=MotionPolicy.effects(mode,complex)
+        if(!effects.active||!view.isAttachedToWindow||view.visibility!=View.VISIBLE)return
+        val start:()->Unit={
+            if(view.isAttachedToWindow&&view.visibility==View.VISIBLE){
+                val x=if(effects.translate)xDp*density else 0f
+                val y=if(effects.translate)yDp*density else 0f
+                val a=if(effects.fade)if(mode==MotionLevel.REDUCED).92f else alpha else 1f
+                val z=if(effects.scale)scale else 1f
+                // Only animate properties that actually change. Leave the
+                // framework free to run render properties on RenderThread.
+                if(x!=0f||y!=0f||a!=1f||z!=1f){
+                    val anim=view.animate().setDuration(MotionPolicy.duration(mode,duration)).setInterpolator(ease)
+                    if(x!=0f){view.translationX=x;anim.translationX(0f)}
+                    if(y!=0f){view.translationY=y;anim.translationY(0f)}
+                    if(a!=1f){view.alpha=a;anim.alpha(1f)}
+                    if(z!=1f){view.scaleX=z;view.scaleY=z;anim.scaleX(1f).scaleY(1f)}
+                    anim.start()
+                }
+            }
         }
-        view.animate().alpha(1f).translationX(0f).translationY(0f)
-            .scaleX(1f).scaleY(1f).setDuration(MotionPolicy.duration(mode,duration))
-            .setInterpolator(ease).start()
+        if(complex||view.isLayoutRequested||view.width==0){
+            PendingEnter(view,start).also{pending[view]=it;it.attach()}
+        }else start()
     }
 
     fun folder(view:View,direction:Int){
         val rtl=if(view.layoutDirection==View.LAYOUT_DIRECTION_RTL)-1 else 1
-        enter(view,xDp=12f*direction*rtl,duration=150L,alpha=.88f)
+        enter(view,xDp=12f*direction*rtl,duration=155L,complex=true)
     }
 
     // Visibility is never deferred. A hidden control immediately stops hit
@@ -69,11 +112,11 @@ internal class RiftMotion(context:Context){
         reset(view);view.visibility=desired
         if(visible){
             if(kind=="fab")enter(view,yDp=8f,scale=.92f,duration=170L,alpha=.76f)
-            else enter(view,yDp=-5f,duration=135L,alpha=.82f)
+            else enter(view,yDp=-5f,duration=135L,complex=true)
         }
     }
 
-    fun layoutChanged(view:View)=enter(view,yDp=5f,duration=145L,alpha=.82f)
+    fun layoutChanged(view:View)=enter(view,yDp=5f,duration=145L,complex=true)
 
     fun drawer(window:Window){
         window.setWindowAnimations(when(level()){

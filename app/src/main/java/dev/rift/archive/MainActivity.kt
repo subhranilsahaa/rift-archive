@@ -52,9 +52,12 @@ class MainActivity : Activity() {
     private var activityBack:RiftActivityBack?=null
     private var presentedPlace:MotionPlace?=null
     private var actionsKey=""
+    private var lastCrumbRoute:List<String>?=null
+    private var lastCrumbArchive:ArchiveSession?=null
+    private val appFilesRoot by lazy{filesDir.canonicalPath}
     private val worker=Executors.newSingleThreadExecutor()
     private val searchWorker=Executors.newSingleThreadExecutor()
-    private val warmWorker=Executors.newSingleThreadExecutor()
+    private val warmWorker=Executors.newSingleThreadExecutor(backgroundThreadFactory("rift-warm-index"))
     private var searchJob:java.util.concurrent.Future<*>?=null
     private val searchSerial=java.util.concurrent.atomic.AtomicLong(0)
     private val searchSession=UUID.randomUUID().toString()
@@ -340,8 +343,9 @@ class MainActivity : Activity() {
             val chosen=item.path in selected
             background=shape(if(chosen)accentSoft else if(grid)surface else bg,if(grid)14 else 8)
             glyph.item=item;glyph.chosen=chosen;glyph.invalidate()
-            thumb.tag=null;thumb.setImageDrawable(null);thumb.visibility=View.GONE
-            if(!chosen&&!elevated&&archive==null&&!item.directory&&PickerContract.localMime(item.name).startsWith("image/")){thumb.visibility=View.VISIBLE;thumbnailer.bind(thumb,item.path,item.modified,item.size)}
+            val imageRow=!chosen&&!elevated&&archive==null&&!item.directory&&PickerContract.localMime(item.name).startsWith("image/")
+            if(imageRow){if(thumb.visibility!=View.VISIBLE)thumb.visibility=View.VISIBLE;thumbnailer.bind(thumb,item.path,item.modified,item.size)}
+            else{thumbnailer.clear(thumb);if(thumb.visibility!=View.GONE)thumb.visibility=View.GONE}
             label.text=if(pendingSearchResults)item.name else highlightFilename(item.name,query,accent)
             detail.text=if(item.link)"Symbolic link" else if(item.directory)"Folder" else size(item.size)+" · "+extension(item.name).uppercase(Locale.ROOT).ifEmpty{"File"}
             val showPath=archive==null&&(query.isNotBlank()||recursive||category.isNotEmpty())
@@ -371,8 +375,11 @@ class MainActivity : Activity() {
         mode.background=null;mode.visibility=if(a==null&&query.isNotBlank()&&!elevated)View.GONE else View.VISIBLE
         scopeButton.visibility=if(a==null&&query.isNotBlank())View.VISIBLE else View.GONE;scopeButton.text=if(searchAll)"All storage" else "This folder"
         breadcrumbBar.visibility=if(a!=null||current!=root&&query.isBlank()||category.isNotEmpty()&&query.isBlank())View.VISIBLE else View.GONE
-        val rootLabel=if(root==filesDir.canonicalPath)"App files" else if(root==sharedRoot())"Internal storage" else File(root).name
+        val rootLabel=if(root==appFilesRoot)"App files" else if(root==sharedRoot())"Internal storage" else File(root).name
         titleText.text=if(a==null&&query.isNotBlank())"Search results" else if(a!=null)if(a.prefix.isEmpty())a.item.name else a.prefix.substringAfterLast('/') else if(category=="recent")"Recent files" else if(category.isNotEmpty())category.replaceFirstChar{it.uppercase()} else if(current==root)rootLabel else File(current).name
+        val crumbRoute=listOf(root,current,category,a?.prefix.orEmpty())
+        if(lastCrumbRoute!=crumbRoute||lastCrumbArchive!==a){
+        lastCrumbRoute=crumbRoute;lastCrumbArchive=a
         crumbs.removeAllViews()
         fun crumb(label:String,click:()->Unit){crumbs.addView(text(label,13f,accent,true).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(9),0,dp(9),0);minHeight=dp(48);setOnClickListener{click()}})}
         fun separator(){crumbs.addView(text("›",17f,muted))}
@@ -385,6 +392,7 @@ class MainActivity : Activity() {
             if(category.isNotEmpty()){separator();crumb(category.replaceFirstChar{it.uppercase()}){load()}}
         }
         breadcrumbScroll.post{breadcrumbScroll.fullScroll(View.FOCUS_RIGHT)}
+        }
         search.hint=if(a!=null)"Search archive folder" else if(searchAll)"Search all files" else "Search this folder and subfolders"
         val message=when{elevated&&!shizuku.active->"Shizuku disconnected · tap to reconnect";!elevated&&!isGranted()->"Enable all-files access to browse your device";requestedShizuku->"Shizuku · ${shizuku.status()}";else->""}
         banner.visibility=if(message.isEmpty())View.GONE else View.VISIBLE;banner.text=message
@@ -523,8 +531,9 @@ class MainActivity : Activity() {
     }
     private fun renderList(rebind:Boolean=true){
         if(!::list.isInitialized)return
-        list.alpha=if(pendingSearchResults).55f else 1f
-        list.isEnabled=!pendingSearchResults
+        val desiredAlpha=if(pendingSearchResults).55f else 1f
+        if(list.alpha!=desiredAlpha)list.alpha=desiredAlpha
+        if(list.isEnabled==pendingSearchResults)list.isEnabled=!pendingSearchResults
         if(rebind)(list.adapter as BaseAdapter).notifyDataSetChanged()
         countText.text=if(pendingSearchResults||searchBusy&&items.isEmpty())"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else if(searchIndexing)"$total · indexing" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
         emptyView.text=if(error.isNotBlank())"Unable to open\n$error" else if(searchIndexing)"Scanning storage…\n${searchScanned} entries checked" else if(query.isNotBlank())"No matching files" else "This folder is empty"
@@ -538,7 +547,8 @@ class MainActivity : Activity() {
         val show=!busy&&!searchBusy&&!pendingSearchResults&&(selected.isNotEmpty()||clipboard!=null||archive!=null)
         if(!show){
             motion.show(actions,false)
-            if(actionsKey.isNotEmpty()){actions.removeAllViews();actionsKey=""}
+            // Keep the hidden (noninteractive) actions for the next identical
+            // selection or archive state rather than rebuilding after each task.
             updateFab();return
         }
         val key=when{
@@ -687,7 +697,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.9").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.10").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()
@@ -767,13 +777,9 @@ class MainActivity : Activity() {
             dialog.setOnDismissListener{back.close()}
             back.setEnabled(true)
         }
-        // Keep the header fixed, scroll actions in small/landscape windows.
-        panel.post{
-            val maxHeight=(resources.displayMetrics.heightPixels*.80f).toInt()
-            val room=(maxHeight-header.height-dp(42)).coerceAtLeast(dp(96))
-            if(scroll.height>room){scroll.layoutParams=LinearLayout.LayoutParams(-1,room)}
-            panel.enterWhenReady()
-        }
+        // The sheet clamps its first measurement and starts motion pre-draw;
+        // never schedule a second content layout after the dialog is visible.
+        panel.post{panel.enterWhenReady()}
     }
     private fun copyItems(files:List<Item>,move:Boolean){
         if(files.isEmpty())return
@@ -923,7 +929,7 @@ class MainActivity : Activity() {
             setWindowAnimations(0);requestFastDisplay(this,null)
         }
         dialog.show();dialog.window?.setLayout((resources.displayMetrics.widthPixels-dp(32)).coerceAtMost(dp(480)),-2)
-        panel.requestFocus();motion.enter(panel,yDp=8f,scale=.98f,duration=155L,alpha=.9f)
+        panel.requestFocus();motion.enter(panel,yDp=8f,duration=155L,complex=true)
         dialog.setOnDismissListener{if(folderTarget!=null&&folderTarget?.isAttachedToWindow==false)folderTarget=null}
         return dialog
     }

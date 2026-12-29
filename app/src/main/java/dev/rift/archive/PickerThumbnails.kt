@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import android.widget.ImageView
+import android.graphics.drawable.BitmapDrawable
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -18,12 +19,16 @@ class PickerThumbnails {
     }
     private val main=Handler(Looper.getMainLooper())
     private val inflight=ConcurrentHashMap.newKeySet<String>()
-    private val executor=ThreadPoolExecutor(2,2,15,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(32),ThreadPoolExecutor.AbortPolicy())
+    private val executor=ThreadPoolExecutor(2,2,15,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(32),backgroundThreadFactory("rift-thumbnail"),ThreadPoolExecutor.AbortPolicy())
     @Volatile private var closed=false
+    fun clear(target:ImageView){
+        if(target.tag!=null)target.tag=null
+        if(target.drawable!=null)target.setImageDrawable(null)
+    }
     fun bind(target:ImageView,path:String,modified:Long,size:Long){
         val key="$path|$modified|$size"
-        target.tag=key
-        cache.get(key)?.let{target.setImageBitmap(it);return}
+        if(target.tag!=key){clear(target);target.tag=key}
+        cache.get(key)?.let{if((target.drawable as? BitmapDrawable)?.bitmap!==it)target.setImageBitmap(it);return}
         if(closed||!inflight.add(key))return
         try{
             executor.execute{

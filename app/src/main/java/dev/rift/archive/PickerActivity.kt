@@ -82,7 +82,7 @@ class PickerActivity:Activity(){
     private var activityBack:RiftActivityBack?=null
     private var presentedPlace:MotionPlace?=null
     private val reader=Executors.newSingleThreadExecutor()
-    private val warmer=Executors.newSingleThreadExecutor()
+    private val warmer=Executors.newSingleThreadExecutor(backgroundThreadFactory("rift-picker-warm"))
     private var job:Future<*>?=null
     private var signal:CancellationSignal?=null
     private val serial=AtomicLong(0)
@@ -251,22 +251,33 @@ class PickerActivity:Activity(){
         })
         refreshRows()
     }
+    private var lastHeaderCrumbs:List<String>?=null
+    private var lastHeaderFilters:List<String>?=null
+    private var headerVolumeRoot:String?=null
+    private var headerVolumeLabel="Storage"
     private fun refreshHeader(){
-        title.text=when{foldersOnly->"Choose folder";lastQuery.isNotBlank()->"Search results";recent->"Recent files";tree!=null->treeStack.lastOrNull()?.second?:tree!!.label;category.isNotEmpty()->category.replaceFirstChar{it.uppercase()};current==root->volumes().firstOrNull{it.path==root}?.label?:"Storage";else->File(current).name}
+        if(headerVolumeRoot!=root){headerVolumeRoot=root;headerVolumeLabel=volumes().firstOrNull{it.path==root}?.label?:"Storage"}
+        title.text=when{foldersOnly->"Choose folder";lastQuery.isNotBlank()->"Search results";recent->"Recent files";tree!=null->treeStack.lastOrNull()?.second?:tree!!.label;category.isNotEmpty()->category.replaceFirstChar{it.uppercase()};current==root->headerVolumeLabel;else->File(current).name}
+        val headerCrumbs=listOf(root,current,recent.toString(),tree?.uri?.toString().orEmpty())+treeStack.flatMap{listOf(it.first,it.second)}
+        if(lastHeaderCrumbs!=headerCrumbs){
+        lastHeaderCrumbs=headerCrumbs
         crumbView.removeAllViews()
         fun crumb(label:String,click:()->Unit){crumbView.addView(text(label,13f,palette.accent,true).apply{gravity=Gravity.CENTER_VERTICAL;minHeight=dp(44);setPadding(dp(8),0,dp(8),0);setOnClickListener{click()}})}
         fun divider(){crumbView.addView(text("›",17f,palette.muted))}
         if(tree!=null){treeStack.forEachIndexed{i,pair->if(i>0)divider();crumb(pair.second){while(treeStack.size>i+1)treeStack.removeAt(treeStack.lastIndex);clearSearch();reload()}}}
         else if(recent){crumb("All storage"){locations()};divider();crumb("Recently added"){reload()}}
         else{
-            crumb(volumes().firstOrNull{it.path==root}?.label?:"Storage"){navigate(root)}
+            crumb(headerVolumeLabel){navigate(root)}
             var p=root
             for(part in current.removePrefix(root).split('/').filter{it.isNotBlank()}){p+="/$part";val dst=p;divider();crumb(part){navigate(dst)}}
         }
         crumbScroll.post{crumbScroll.fullScroll(View.FOCUS_RIGHT)}
+        }
         recursiveButton.text=if(tree!=null)"Provider folder" else if(searchAll)"All storage" else "This folder"
         recursiveButton.isEnabled=tree==null
-        if(::filterBar.isInitialized){
+        val filterKey=listOf(recent.toString(),category,(tree!=null).toString(),localOnly.toString())
+        if(::filterBar.isInitialized&&lastHeaderFilters!=filterKey){
+            lastHeaderFilters=filterKey
             filterBar.removeAllViews()
             fun chip(label:String,active:Boolean,click:()->Unit){
                 val t=action(label,active,click).apply{minHeight=dp(36);textSize=12f}
@@ -280,7 +291,9 @@ class PickerActivity:Activity(){
     }
     private fun refreshRows(rebind:Boolean=true){
         if(!::list.isInitialized)return
-        list.alpha=if(pendingSearchResults).55f else 1f;list.isEnabled=!pendingSearchResults
+        val desiredAlpha=if(pendingSearchResults).55f else 1f
+        if(list.alpha!=desiredAlpha)list.alpha=desiredAlpha
+        if(list.isEnabled==pendingSearchResults)list.isEnabled=!pendingSearchResults
         if(rebind)(list.adapter as? BaseAdapter)?.notifyDataSetChanged()
         metadata.text=when{pendingSearchResults->"Searching…";busy->"Loading…";error.isNotEmpty()->"Unavailable";indexing->"$total · indexing";else->"$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"}
         loading.visibility=if(busy||paging||pendingSearchResults)View.VISIBLE else View.GONE
@@ -680,9 +693,8 @@ class PickerActivity:Activity(){
             detail.text=if(e.dir)"Folder" else size(e.size)+(if((recent||recursive||category.isNotEmpty())&&!e.remote)" · "+File(e.id).parentFile?.name.orEmpty()else "")
             glyph.text=if(e.dir)"▰" else when(e.mime.substringBefore('/')){"image"->"▧";"video"->"▶";"audio"->"♫";else->e.name.substringAfterLast('.',"FILE").uppercase(Locale.ROOT).take(4)}
             glyph.textSize=if(e.dir)26f else 13f;glyph.background=shape(palette.accentSoft,10);glyph.setTextColor(palette.accent)
-            image.setImageDrawable(null);image.tag=null
             mark.text=if(picked)"✓" else "";mark.background=if(picked)shape(palette.surface,20)else null
-            if(!e.remote&&!e.dir&&e.mime.startsWith("image/"))thumbnails.bind(image,e.id,e.modified,e.size)
+            if(!e.remote&&!e.dir&&e.mime.startsWith("image/"))thumbnails.bind(image,e.id,e.modified,e.size)else thumbnails.clear(image)
             contentDescription=e.name+if(picked)", selected" else if(e.dir)", folder" else ""
         }
     }
