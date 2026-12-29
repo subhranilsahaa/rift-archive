@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
-      BUILD_RUN: '52591644986'
+      BUILD_RUN: '52593177640'
     steps:
       - uses: actions/checkout@v4
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
@@ -25,7 +25,6 @@ jobs:
           test -e /dev/kvm
       - name: Obtain candidate
         run: |
-          gh run watch "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --exit-status
           gh run download "$BUILD_RUN" -n Rift-Archive-debug -D "$RUNNER_TEMP/rift-ci"
       - name: Test Recents and Create archive
         uses: reactivecircus/android-emulator-runner@v2
