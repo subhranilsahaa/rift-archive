@@ -1,0 +1,48 @@
+name: APK installer Android runtime smoke
+on:
+  push:
+    branches: ['test/install-runtime-v0.3.9']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: '52537707112'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools'
+      - name: SDK and KVM
+        run: |
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -e /dev/kvm
+      - name: Build signed disposable package fixture
+        run: |
+          RIFT_TEST_BUILD="$RUNNER_TEMP/fixture" bash device-tests/build-caller.sh
+          python3 - "$RUNNER_TEMP/fixture" <<'PY'
+          import pathlib,sys,zipfile
+          p=pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(p/'RiftInstallTest.apks','w',zipfile.ZIP_DEFLATED) as z:
+              z.write(p/'RiftPickerTest.apk','base.apk')
+          PY
+      - name: Run on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash device-tests/install-runtime-smoke.sh
