@@ -28,7 +28,7 @@ def click(label, seconds=45):
         try:
             last=ui()
             for n in last.iter('node'):
-                if n.attrib.get('text')==label or n.attrib.get('content-desc')==label:
+                if n.attrib.get('text','').casefold()==label.casefold() or n.attrib.get('content-desc','').casefold()==label.casefold():
                     x,y,x2,y2=map(int,re.findall(r'\d+',n.attrib['bounds']))
                     adb('shell','input','tap',str((x+x2)//2),str((y+y2)//2));time.sleep(.6);return
         except (subprocess.CalledProcessError,ET.ParseError): pass
@@ -36,7 +36,8 @@ def click(label, seconds=45):
     print(ET.tostring(last,encoding='unicode')[:10000] if last is not None else 'No UI hierarchy')
     raise RuntimeError('Missing UI: '+label)
 def present():
-    return 'package:' in adb('shell','pm','path','dev.rift.testcaller')
+    try: return 'package:' in adb('shell','pm','path','dev.rift.testcaller')
+    except subprocess.CalledProcessError: return False
 def await_install():
     until=time.monotonic()+45
     while time.monotonic()<until:
@@ -52,6 +53,7 @@ click('Locations');click('Downloads');click('RiftInstallTest.apk')
 click('Install');await_install();print('APK tap -> Android confirmation -> package installed')
 dismiss()
 adb('uninstall','dev.rift.testcaller')
-click('RiftInstallTest.apks');click('Install');click('Install');await_install()
+adb('shell','am','start','-n','dev.rift.archive/.MainActivity')
+click('Locations');click('Downloads');click('RiftInstallTest.apks');click('Install');click('Install');await_install()
 print('APKS tap -> component selection -> Android confirmation -> package installed')
 PY
