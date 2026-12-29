@@ -44,3 +44,10 @@
 - Local SDK-only Kotlin/resources/DEX compilation and APK signature validation passed for version 0.3.2 (version code 5); native binaries are unchanged from 0.3.1, whose 12 native tests passed.
 - CI provisioning repair: pinned Ubuntu 24.04 and explicitly installed Android command-line tools. CI run 52478170346 passed SDK/NDK provisioning, Rust tests, both Android native builds, Gradle assembly, and upload. GitHub debug artifacts use the build runner's debug signing certificate, not the private local update certificate.
 - Device acceptance remains to measure actual frame timing and visual behavior on 60/90/120/144 Hz displays, including Android's system animation settings and battery saver. No connected Android device is available in the host workspace; no on-device frame budget or smoothness claim is made.
+
+## 0.3.3 release compiler profile
+- All 12 Rust tests passed under `cargo test --locked --release`, with optional APK and RAR fixtures enabled.
+- Four paired benchmark rounds and raw metrics are documented in [PERFORMANCE.md](PERFORMANCE.md#v033-release-profile-comparison). CI tests the release profile to exercise the native optimisations.
+- No connected physical device; Android runtime performance, UI and Shizuku binding have not been retested on-device.
+- Both Android NDK 27.2 release builds succeeded. Stripped ARM64 library: 2,806,992 → 2,684,592 bytes (−4.36%); x86_64: 3,195,248 → 3,068,944 bytes (−3.95%). Both preserve all four JNI exports and 16 KiB ELF load-segment alignment.
+- SDK-only signed APK build succeeded for 0.3.3 (version code 6); signature v2/v3 and ZIP alignment verified, same signing certificate as 0.3.2. APK contains both rebuilt native libraries (byte-for-byte verification), 4,170,862 bytes vs 4,252,782 bytes (1.93% smaller).

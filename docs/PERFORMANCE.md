@@ -52,3 +52,22 @@ Same host fixture and operation as above; 25 measured trials after 10 warmups. E
 With 50,000 files, the warm Rust query is about 199x faster than rescanning with the benchmark Java implementation, and 3x faster than its cached query. The 10k cached queries are effectively tied; Java's cold complete query won on both fixture sizes, and Java's cold scan also beat the progressive first match on the 10k fixture. The progressive approach improves responsiveness without promising that the first match or completed scan always beats another implementation. Android UI includes the 65 ms debounce, 220–420 ms polling while indexing, JNI/Binder, rendering, device storage latency and other overhead. First response is not first result. The 10k run overlapped part of APK packaging, so timings may include host contention.
 
 Validation: all 12 Rust tests passed with APK and RAR fixtures enabled, including the progressive search regression, in the default parallel test runner. ARM64 and x86_64 Android libraries built; signed APK was verified with the previous certificate. Physical Android device search and UI frame timings are not yet measured.
+
+## v0.3.3 release profile comparison
+
+Same Rust source and lockfile, Rust 1.88.0, x86_64 Linux host, synthetic local filesystem fixture. Compared Cargo's prior release defaults (opt-level 3, no debug info, 16 codegen units, lto=false) against fat LTO and one codegen unit. Four paired runs (default/fat, fat/default, fat/default, default/fat) use the same fixture and exclude initial warmups; each test validates expected counts or extracted bytes. Timings include native dispatch and JSON response serialization, not Kotlin/JNI, rendering, cloud I/O or Android storage overhead. A cold search invalidates the in-process index, not the OS page cache.
+
+The table reports the median of the four per-run median wall-clock times, in milliseconds. Lower is better. Raw median and p95 per trial: [CSV](../benchmarks/results/release-profiles-0.3.3.csv).
+
+| Workload | Old profile | Fat LTO / 1 CGU | Latency change | Samples per profile |
+|---|---:|---:|---:|---:|
+| cold_search_50k | 230.1934 | 207.6399 | -9.8% | 60 |
+| warm_search_50k | 0.1545 | 0.1083 | -29.9% | 400 |
+| directory_listing_5k | 13.7730 | 13.3319 | -3.2% | 160 |
+| zip_compress_8MiB | 173.4381 | 179.1277 | +3.3% | 40 |
+| zip_list_65_entries | 0.1945 | 0.1547 | -20.4% | 160 |
+| zip_extract_8MiB | 10.5695 | 8.8436 | -16.3% | 40 |
+
+The benchmark executable decreased from 3,592,552 to 3,126,648 bytes (13.0% reduction). This includes host code, not the Android native library. Warm indexed search improved in all four paired runs; cold search and archive results vary with filesystem/cache and host scheduling. In an earlier 25-sample run, cold full 10k/50k scans were 3.1%/2.9% slower while warm indexed search was 40.3%/26.5% faster. Do not generalize the cold-search or archive medians into guaranteed speedups: ZIP compression was 3.3% slower on aggregate, and tails also varied. The profile is enabled for its consistently better warm search and smaller native code, prioritising the interactive path. Fat LTO may lengthen compilation. There is no new on-device comparison, and Android display refresh/frame pacing are unaffected by these compiler flags.
+
+Reproduce from the repo root: `benchmarks/run-profiles.sh` (Cargo/Rust 1.88, Python 3.9+, local filesystem; optionally pass `--offline` when dependencies are cached). Raw CSV files are kept in the script's work directory. Use an idle machine, and alternate order as in the script.

@@ -22,3 +22,11 @@ jni = "0.21"
 [patch.crates-io]
 sevenz-rust = { path = "vendor/sevenz-rust" }
 unrar = { path = "vendor/unrar" }
+
+# Optimize the native engine across crate boundaries. Benchmark with
+# benchmarks/run-profiles.sh before retuning; leave development builds unchanged.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false

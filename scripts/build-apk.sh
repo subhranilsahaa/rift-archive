@@ -31,10 +31,10 @@ sed 's/<manifest xmlns:android=/<manifest package="dev.rift.archive" xmlns:andro
 "$TOOLS/aidl" --lang=java -p"$SDK/platforms/android-35/framework.aidl" -I"$P/app/src/main/aidl" -o"$B/gen" "$P/app/src/main/aidl/dev/rift/archive/IFileService.aidl"
 cat > "$B/gen/dev/rift/archive/BuildConfig.java" <<'JAVA'
 package dev.rift.archive;
-public final class BuildConfig { public static final boolean DEBUG = true; public static final int VERSION_CODE=5; }
+public final class BuildConfig { public static final boolean DEBUG = true; public static final int VERSION_CODE=6; }
 JAVA
 "$TOOLS/aapt2" compile --dir "$P/app/src/main/res" -o "$B/res.zip"
-"$TOOLS/aapt2" link -I "$ANDROID" --manifest "$B/AndroidManifest.xml" --java "$B/gen" --min-sdk-version 26 --target-sdk-version 34 --version-code 5 --version-name 0.3.2 -o "$B/base.apk" "$B/res.zip"
+"$TOOLS/aapt2" link -I "$ANDROID" --manifest "$B/AndroidManifest.xml" --java "$B/gen" --min-sdk-version 26 --target-sdk-version 34 --version-code 6 --version-name 0.3.3 -o "$B/base.apk" "$B/res.zip"
 CLASSPATH="$ANDROID:$STD:$D/annotation.jar:$D/api/classes.jar:$D/provider/classes.jar:$D/shared/classes.jar:$D/aidl/classes.jar"
 find "$B/gen" -name '*.java' -print0 | xargs -0 "$JDK/bin/javac" -source 17 -target 17 -cp "$CLASSPATH" -d "$B/classes"
 "$JDK/bin/java" -Xmx2g -cp "$KOTLIN/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -jvm-target 17 -classpath "$CLASSPATH:$B/classes" -d "$B/classes" "$P/app/src/main/java/dev/rift/archive/"*.kt
@@ -56,6 +56,6 @@ if [[ ! -f "$KEY" ]]; then
   mkdir -p "$(dirname "$KEY")"
   "$JDK/bin/keytool" -genkeypair -keystore "$KEY" -storepass android -alias androiddebugkey -keypass android -dname "CN=Rift Debug,O=Rift,C=IN" -keyalg RSA -keysize 2048 -validity 10000
 fi
-"$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android --out "$B/Rift-Archive-0.3.2.apk" "$B/aligned.apk"
-"$TOOLS/apksigner" verify --verbose "$B/Rift-Archive-0.3.2.apk"
-printf '\nBuilt %s\n' "$B/Rift-Archive-0.3.2.apk"
+"$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android --out "$B/Rift-Archive-0.3.3.apk" "$B/aligned.apk"
+"$TOOLS/apksigner" verify --verbose "$B/Rift-Archive-0.3.3.apk"
+printf '\nBuilt %s\n' "$B/Rift-Archive-0.3.3.apk"

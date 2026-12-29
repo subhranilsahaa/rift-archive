@@ -48,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.2.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.3.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -74,3 +74,7 @@ A dedicated Android GET_CONTENT activity provides single/multiple selection, MIM
 - Appearance offers Adaptive (default), Reduced motion and Off. Android animator settings take precedence; low-memory and power-saving devices use reduced motion. Animations use native display-synchronized render properties, not fixed-frame or per-row animations.
 - No transitions on live search polling, scrolling, paging or filesystem operations. A changed route is animated only after its first successful listing; repeated refreshes do not restart the transition.
 - Reproduce the pure motion-policy tests with `scripts/test-motion.sh` using JDK 17 and Gradle 8.9. All 48 device/settings combinations and 10 duration/navigation assertions passed. The local APK is signed with the previous development certificate.
+
+## v0.3.3 native compiler optimisation
+- Rust release builds use fat link-time optimisation, a single code generation unit, level 3 and no debug info. Development builds are unchanged.
+- Reproduce the controlled profiles comparison with `benchmarks/run-profiles.sh`. See [performance results and limitations](docs/PERFORMANCE.md#v033-release-profile-comparison).
