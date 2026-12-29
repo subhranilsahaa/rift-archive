@@ -56,3 +56,9 @@
 - 14 native tests passed with APK and RAR fixtures, 18 search timing assertions and 58 motion assertions passed.
 - Added coverage for lazy metadata, paging offsets, stale candidates, Unicode, MIME filters and sort order.
 - ARM64 and x86_64 native release builds and locally signed Android APK succeeded; no connected Android device. See [PERFORMANCE.md](PERFORMANCE.md#v034-lazy-metadata-and-indexed-paging) for paired benchmarks and the broad progressive-search regression.
+
+## v0.3.5 archive workflows
+- 15 native release tests pass with APK and RAR fixtures. New regression test covers ZIP Store, ZIP AES-256, three LZMA2 presets, single-stream GZIP/BZIP2/XZ, wrong-password extraction cleanup, rejection of passwords on unencrypted formats, single-file format restrictions, and unchanged originals. Prior tests cover all six archive formats and selective extraction, archive member editing and unsafe archive paths.
+- 18 host Kotlin archive-policy assertions pass (`scripts/test-archive-options.sh`): available formats, encryption, levels, suffix changes, dotfiles and directory names.
+- ARM64 and x86_64 NDK release builds and version 0.3.5 (code 8) APK compilation succeeded. Signature and ZIP alignment verified; signing certificate matches 0.3.4; both native libraries match packaged bytes.
+- Manual device acceptance: long-press regular file, folder, archive and virtual member; overflow parity; explicit multi-select and clear; test light, dark, AMOLED and Monet palettes, small and landscape screens, keyboard/scrolling; create all nine formats, both encrypted formats, test correct/wrong password, choose destination, verify selected-member extraction and Shizuku staging. No physical device attached, UI appearance and touch/animation behavior are not verified on hardware. Split volumes remain raw file split/join, not multi-volume archive creation; no automatic deletion of original files.

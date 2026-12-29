@@ -34,7 +34,7 @@ package dev.rift.archive;
 public final class BuildConfig { public static final boolean DEBUG = true; public static final int VERSION_CODE=7; }
 JAVA
 "$TOOLS/aapt2" compile --dir "$P/app/src/main/res" -o "$B/res.zip"
-"$TOOLS/aapt2" link -I "$ANDROID" --manifest "$B/AndroidManifest.xml" --java "$B/gen" --min-sdk-version 26 --target-sdk-version 34 --version-code 7 --version-name 0.3.4 -o "$B/base.apk" "$B/res.zip"
+"$TOOLS/aapt2" link -I "$ANDROID" --manifest "$B/AndroidManifest.xml" --java "$B/gen" --min-sdk-version 26 --target-sdk-version 34 --version-code 8 --version-name 0.3.5 -o "$B/base.apk" "$B/res.zip"
 CLASSPATH="$ANDROID:$STD:$D/annotation.jar:$D/api/classes.jar:$D/provider/classes.jar:$D/shared/classes.jar:$D/aidl/classes.jar"
 find "$B/gen" -name '*.java' -print0 | xargs -0 "$JDK/bin/javac" -source 17 -target 17 -cp "$CLASSPATH" -d "$B/classes"
 "$JDK/bin/java" -Xmx2g -cp "$KOTLIN/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -jvm-target 17 -classpath "$CLASSPATH:$B/classes" -d "$B/classes" "$P/app/src/main/java/dev/rift/archive/"*.kt
@@ -56,6 +56,6 @@ if [[ ! -f "$KEY" ]]; then
   mkdir -p "$(dirname "$KEY")"
   "$JDK/bin/keytool" -genkeypair -keystore "$KEY" -storepass android -alias androiddebugkey -keypass android -dname "CN=Rift Debug,O=Rift,C=IN" -keyalg RSA -keysize 2048 -validity 10000
 fi
-"$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android --out "$B/Rift-Archive-0.3.4.apk" "$B/aligned.apk"
-"$TOOLS/apksigner" verify --verbose "$B/Rift-Archive-0.3.4.apk"
-printf '\nBuilt %s\n' "$B/Rift-Archive-0.3.4.apk"
+"$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android --out "$B/Rift-Archive-0.3.5.apk" "$B/aligned.apk"
+"$TOOLS/apksigner" verify --verbose "$B/Rift-Archive-0.3.5.apk"
+printf '\nBuilt %s\n' "$B/Rift-Archive-0.3.5.apk"

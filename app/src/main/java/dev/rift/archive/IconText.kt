@@ -10,7 +10,7 @@ import android.widget.TextView
 class IconText(context:Context):TextView(context){
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val chevron=Path().apply{moveTo(15f,5f);lineTo(8f,12f);lineTo(15f,19f)}
-    companion object {private val icons=setOf("☰","▦","☷","⋮","‹","↻","×","⌕","+","recent","storage","download","bookmark","folder","image","video","audio","document","archive","cloud","shield","theme")}
+    companion object {private val icons=setOf("☰","▦","☷","⋮","‹","↻","×","⌕","+","recent","storage","download","bookmark","folder","image","video","audio","document","archive","cloud","shield","theme","copy","cut","share","open","edit","info","select","delete","split")}
     override fun onDraw(canvas:Canvas){
         val symbol=text.toString()
         if(symbol !in icons){super.onDraw(canvas);return}
@@ -40,6 +40,15 @@ class IconText(context:Context):TextView(context){
             "archive"->{canvas.drawRoundRect(4f,7f,20f,21f,1.5f,1.5f,paint);canvas.drawRoundRect(3f,3f,21f,7f,1f,1f,paint);line(9f,11f,15f,11f)}
             "cloud"->{canvas.drawPath(Path().apply{moveTo(6f,18f);cubicTo(0f,18f,1f,10f,7f,10f);cubicTo(7f,2f,19f,2f,19f,11f);cubicTo(25f,11f,23f,18f,18f,18f);close()},paint)}
             "shield"->{canvas.drawPath(Path().apply{moveTo(12f,3f);lineTo(20f,6f);lineTo(20f,12f);quadTo(20f,18f,12f,21f);quadTo(4f,18f,4f,12f);lineTo(4f,6f);close()},paint);line(8f,12f,11f,15f);line(11f,15f,16f,10f)}
+            "copy"->{canvas.drawRoundRect(8f,8f,20f,21f,2f,2f,paint);canvas.drawPath(Path().apply{moveTo(5f,16f);lineTo(4f,16f);lineTo(4f,3f);lineTo(16f,3f);lineTo(16f,5f)},paint)}
+            "cut"->{canvas.drawCircle(6f,6f,3f,paint);canvas.drawCircle(6f,18f,3f,paint);line(8f,8f,20f,20f);line(8f,16f,20f,4f)}
+            "share"->{canvas.drawCircle(6f,12f,2.7f,paint);canvas.drawCircle(18f,5f,2.7f,paint);canvas.drawCircle(18f,19f,2.7f,paint);line(8.5f,10.5f,15.5f,6.5f);line(8.5f,13.5f,15.5f,17.5f)}
+            "open"->{canvas.drawPath(Path().apply{moveTo(11f,4f);lineTo(4f,4f);lineTo(4f,20f);lineTo(20f,20f);lineTo(20f,13f)},paint);line(12f,12f,21f,3f);line(15f,3f,21f,3f);line(21f,3f,21f,9f)}
+            "edit"->{canvas.drawPath(Path().apply{moveTo(4f,20f);lineTo(5f,14f);lineTo(16f,3f);lineTo(21f,8f);lineTo(10f,19f);close()},paint);line(13f,6f,18f,11f)}
+            "info"->{canvas.drawCircle(12f,12f,9f,paint);line(12f,11f,12f,17f);paint.style=Paint.Style.FILL;canvas.drawCircle(12f,7.5f,1f,paint)}
+            "select"->{canvas.drawRoundRect(3f,3f,21f,21f,3f,3f,paint);line(7f,12f,10f,15f);line(10f,15f,17f,8f)}
+            "delete"->{line(3f,6f,21f,6f);line(9f,3f,15f,3f);canvas.drawPath(Path().apply{moveTo(6f,6f);lineTo(7f,21f);lineTo(17f,21f);lineTo(18f,6f)},paint);line(10f,10f,10f,17f);line(14f,10f,14f,17f)}
+            "split"->{line(12f,3f,12f,9f);line(12f,9f,5f,16f);line(12f,9f,19f,16f);line(5f,16f,5f,11f);line(5f,16f,10f,16f);line(19f,16f,19f,11f);line(19f,16f,14f,16f)}
             "theme"->{canvas.drawCircle(12f,12f,8f,paint);paint.style=Paint.Style.FILL;canvas.drawArc(4f,4f,20f,20f,-90f,180f,true,paint)}
 
         }

@@ -3,6 +3,7 @@ package dev.rift.archive
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -12,6 +13,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +25,8 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.widget.*
@@ -282,7 +286,7 @@ class MainActivity : Activity() {
         });updateFab()
 
         list.setOnItemClickListener{_,_,position,_->if(position==items.size){load(true)}else items.getOrNull(position)?.let{activate(it)}}
-        list.setOnItemLongClickListener{_,_,position,_->items.getOrNull(position)?.let{if(!busy)toggle(it)};true}
+        list.setOnItemLongClickListener{_,_,position,_->items.getOrNull(position)?.let{if(!busy){if(selected.isEmpty())itemMenu(it) else {if(it.path !in selected)toggle(it);if(archive!=null)archiveSelection() else selectionMenu()}}};true}
     }
     private fun activate(item:Item){
         if(busy)return
@@ -498,8 +502,8 @@ class MainActivity : Activity() {
                 appendButton(actions,"Tools"){archiveTools()};appendButton(actions,"Close"){closeArchive()}
             }
         }else if(selected.isNotEmpty()){
-            appendButton(actions,"Copy"){makeClipboard(false)};appendButton(actions,"Move"){makeClipboard(true)}
-            appendButton(actions,"Archive",true){compress(selectedItems())};appendButton(actions,"More"){selectionMenu()}
+            appendButton(actions,"Copy"){makeClipboard(false)};appendButton(actions,"Cut"){makeClipboard(true)}
+            appendButton(actions,"Actions",true){selectionMenu()};appendButton(actions,"Clear"){selected.clear();renderList()}
         }else if(clipboard!=null){
             appendButton(actions,"Paste (${clipboard!!.files.size})",true){paste()};appendButton(actions,"Cancel"){clipboard=null;renderActions()}
         }
@@ -624,7 +628,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.4").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.5").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()
@@ -640,32 +644,105 @@ class MainActivity : Activity() {
         if(!selected.add(item.path))selected.remove(item.path)
         search.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken,0);renderList()
     }
+    private data class SheetAction(val label:String,val icon:String,val danger:Boolean=false,val run:()->Unit)
+    private fun actionSheet(title:String,subtitle:String,headerItem:Item?,primary:List<SheetAction>,groups:List<List<SheetAction>>){
+        if(isFinishing||isDestroyed)return
+        val dialog=Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val panel=column().apply{
+            background=GradientDrawable().apply{setColor(surface);cornerRadii=floatArrayOf(dp(24).toFloat(),dp(24).toFloat(),dp(24).toFloat(),dp(24).toFloat(),0f,0f,0f,0f)}
+            setPadding(dp(16),dp(10),dp(16),dp(12))
+        }
+        panel.addView(View(this).apply{background=shape(muted,3)},LinearLayout.LayoutParams(dp(32),dp(4)).apply{gravity=Gravity.CENTER_HORIZONTAL;bottomMargin=dp(14)})
+        val header=row()
+        if(headerItem!=null)header.addView(FileGlyph(headerItem,false),LinearLayout.LayoutParams(dp(42),dp(42)).apply{marginEnd=dp(12)})
+        header.addView(column().apply{
+            addView(text(title,18f,ink,true).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END})
+            addView(text(subtitle,12f,muted).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,0)})
+        },LinearLayout.LayoutParams(0,-2,1f))
+        header.addView(toolbarIcon("×","Dismiss actions"){dialog.dismiss()},LinearLayout.LayoutParams(dp(44),dp(44)))
+        panel.addView(header)
+        val content=column()
+        fun dismissAndRun(action:SheetAction){dialog.dismiss();action.run()}
+        if(primary.isNotEmpty()){
+            val quick=row().apply{setPadding(0,dp(12),0,dp(8))}
+            primary.forEachIndexed{i,a->
+                val tile=column().apply{
+                    gravity=Gravity.CENTER;setPadding(dp(6),dp(8),dp(6),dp(8));minimumHeight=dp(68)
+                    val fg=if(i==0)onAccent else ink
+                    background=shape(if(i==0)accent else accentSoft,14);foreground=motion.feedback(fg,14f)
+                    addView(IconText(this@MainActivity).apply{text=a.icon;setTextColor(fg);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(26),dp(26)))
+                    addView(text(a.label,12f,fg,true).apply{gravity=Gravity.CENTER;setPadding(0,dp(6),0,0)})
+                    contentDescription=a.label;isFocusable=true;setOnClickListener{dismissAndRun(a)}
+                }
+                quick.addView(tile,LinearLayout.LayoutParams(0,-2,1f).apply{if(i>0)marginStart=dp(8)})
+            }
+            content.addView(quick)
+        }
+        groups.filter{it.isNotEmpty()}.forEachIndexed{i,group->
+            if(i>0||primary.isNotEmpty())content.addView(View(this).apply{setBackgroundColor(line)},LinearLayout.LayoutParams(-1,dp(1)).apply{topMargin=dp(5);bottomMargin=dp(5)})
+            group.forEach{a->
+                val tint=if(a.danger)if(dark)color("#FFB4AB") else color("#B3261E") else ink
+                val entry=row().apply{
+                    minimumHeight=dp(48);setPadding(dp(8),dp(3),dp(8),dp(3));foreground=motion.feedback(tint,10f)
+                    addView(IconText(this@MainActivity).apply{text=a.icon;setTextColor(tint);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO},LinearLayout.LayoutParams(dp(30),dp(40)).apply{marginEnd=dp(12)})
+                    addView(text(a.label,15f,tint,a.danger),LinearLayout.LayoutParams(0,-2,1f))
+                    contentDescription=a.label;isFocusable=true;setOnClickListener{dismissAndRun(a)}
+                };content.addView(entry)
+            }
+        }
+        val scroll=ScrollView(this).apply{isFillViewport=false;isVerticalScrollBarEnabled=false;addView(content)}
+        panel.addView(scroll,LinearLayout.LayoutParams(-1,-2))
+        dialog.setContentView(panel);dialog.window?.apply{
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT));setDimAmount(.42f);addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setGravity(Gravity.BOTTOM);setWindowAnimations(0);requestFastDisplay(this,null)
+            navigationBarColor=surface;decorView.systemUiVisibility=if(dark)0 else View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+        dialog.show()
+        dialog.window?.setLayout(-1,-2)
+        // Keep the header fixed, scroll actions in small/landscape windows.
+        panel.post{
+            val maxHeight=(resources.displayMetrics.heightPixels*.80f).toInt()
+            val room=(maxHeight-header.height-dp(42)).coerceAtLeast(dp(96))
+            if(scroll.height>room){scroll.layoutParams=LinearLayout.LayoutParams(-1,room)}
+            motion.enter(panel,yDp=26f,duration=175L,alpha=.88f)
+        }
+    }
+    private fun copyItems(files:List<Item>,move:Boolean){
+        if(files.isEmpty())return
+        clipboard=Clipboard(files,move,elevated);selected.clear();renderList();toast("Navigate to the destination and tap Paste")
+    }
     private fun itemMenu(item:Item) {
         if(archive!=null){archiveItemMenu(item);return}
         if(item.link){showError("Symbolic links are not supported.");return}
-        val labels=mutableListOf("Rename","Copy","Move","Properties","Delete")
-        if(!item.directory){labels.add(0,"Open with…");labels.add(1,"Share");labels.add("Export / save to…");labels.add("Split file");if(item.name.endsWith(".001"))labels.add("Join parts");if(extension(item.name) in setOf("txt","md","json","xml","csv","log","ini","conf","html","kt","rs","py","java","sh"))labels.add("Edit text")}
-        if(isArchive(item.name)&&!item.directory){labels.add("View archive");labels.add("Extract");labels.add("Test archive")}
-        AlertDialog.Builder(this).setTitle(item.name).setItems(labels.toTypedArray()){_,idx->when(labels[idx]){
-            "Open with…"->open(item,false);"Share"->open(item,true);"Export / save to…"->exportFile(item);"Rename"->rename(item)
-            "Copy"->{clipboard=Clipboard(listOf(item),false,elevated);renderActions();toast("Ready to paste")}
-            "Move"->{clipboard=Clipboard(listOf(item),true,elevated);renderActions();toast("Navigate to the destination")}
-            "Properties"->properties(item);"Delete"->delete(listOf(item))
-            "Split file"->splitFile(item);"Join parts"->mutate(request("join","path" to item.path),"Joining parts","Joined");"Edit text"->editText(item)
-            "View archive"->archiveOpen(item);"Extract"->extractDialog(item,"");"Test archive"->testArchive(item,"")
-        }}.show()
+        val packed=!item.directory&&isArchive(item.name)
+        val primary=if(packed)listOf(SheetAction("Extract","download"){extractDialog(item,"")},SheetAction("Browse","archive"){archiveOpen(item)},SheetAction("Test","shield"){testArchive(item,"")})
+            else listOf(SheetAction("Compress","archive"){compress(listOf(item))},SheetAction("Copy","copy"){copyItems(listOf(item),false)},SheetAction("Cut","cut"){copyItems(listOf(item),true)})
+        val general=mutableListOf<SheetAction>()
+        if(packed)general.addAll(listOf(SheetAction("Compress","archive"){compress(listOf(item))},SheetAction("Copy","copy"){copyItems(listOf(item),false)},SheetAction("Cut","cut"){copyItems(listOf(item),true)}))
+        if(item.directory)general.add(SheetAction("Open folder","folder"){go(item.path)})
+        else general.addAll(listOf(SheetAction("Open with…","open"){open(item,false)},SheetAction("Share","share"){open(item,true)}))
+        general.add(SheetAction("Select multiple","select"){toggle(item)})
+        val management=mutableListOf(SheetAction("Rename","edit"){rename(item)},SheetAction("Information","info"){properties(item)})
+        if(!item.directory){
+            management.add(SheetAction("Export / save to…","download"){exportFile(item)})
+            if(extension(item.name) in setOf("txt","md","json","xml","csv","log","ini","conf","html","kt","rs","py","java","sh"))management.add(SheetAction("Edit text","edit"){editText(item)})
+            management.add(SheetAction("Split file","split"){splitFile(item)})
+            if(item.name.endsWith(".001"))management.add(SheetAction("Join parts","archive"){mutate(request("join","path" to item.path),"Joining parts","Joined")})
+        }
+        actionSheet(item.name,if(item.directory)"Folder" else size(item.size)+" · "+extension(item.name).uppercase(Locale.ROOT).ifBlank{"File"},item,primary,listOf(general,management,listOf(SheetAction("Delete","delete",true){delete(listOf(item))})))
     }
     private fun selectionMenu(){
-        val s=selectedItems()
-        val labels=mutableListOf("Select all loaded","Clear selection","Delete selected")
-        if(s.size==1)labels.addAll(listOf("Rename","Properties"))
-        AlertDialog.Builder(this).setTitle("${s.size} selected").setItems(labels.toTypedArray()){_,i->when(labels[i]){
-            "Select all loaded"->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            "Clear selection"->{selected.clear();renderList()}
-            "Delete selected"->delete(s)
-            "Rename"->rename(s.first())
-            "Properties"->properties(s.first())
-        }}.show()
+        val s=selectedItems();if(s.isEmpty())return
+        val primary=listOf(SheetAction("Compress","archive"){compress(s)},SheetAction("Copy","copy"){copyItems(s,false)},SheetAction("Cut","cut"){copyItems(s,true)})
+        val common=mutableListOf(SheetAction("Select all loaded","select"){selected.addAll(items.filterNot{it.link}.map{it.path});renderList()},SheetAction("Clear selection","×"){selected.clear();renderList()})
+        if(s.size==1){
+            val item=s.first()
+            if(!item.directory&&isArchive(item.name))common.add(0,SheetAction("Extract","download"){extractDialog(item,"")})
+            common.add(SheetAction("Rename","edit"){rename(item)})
+            common.add(SheetAction("Information","info"){properties(item)})
+        }
+        actionSheet("${s.size} selected",if(s.any{it.directory})"Files and folders" else size(s.sumOf{it.size}),null,primary,listOf(common,listOf(SheetAction("Delete selected","delete",true){delete(s)})))
     }
     private fun newMenu(){AlertDialog.Builder(this).setTitle("Create").setItems(arrayOf("Folder","Empty file")){_,i->
         inputDialog(if(i==0)"New folder" else "New file","",if(i==0)"Folder name" else "File name"){name->
@@ -686,8 +763,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(item.name).setMessage("Path: ${item.path}\n\nType: ${if(item.directory)"Directory" else extension(item.name).ifEmpty{"File"}}\nSize: ${if(item.directory)"Directory" else size(item.size)}\nModified: ${DateFormat.getDateTimeInstance().format(Date(item.modified*1000))}").setPositiveButton("Close",null).show()
     }
     private fun makeClipboard(move:Boolean){
-        val s=selectedItems();if(s.isEmpty())return
-        clipboard=Clipboard(s,move,elevated);selected.clear();renderList();toast("Navigate to the destination and tap Paste")
+        copyItems(selectedItems(),move)
     }
     private fun paste(){
         val c=clipboard?:return
@@ -719,33 +795,114 @@ class MainActivity : Activity() {
         if(elevated&&!isGranted()){showError("Grant all-files access first for secure archive staging.");return false}
         return true
     }
+    private fun archiveField(value:String="",hintText:String="",secret:Boolean=false)=EditText(this).apply{
+        setText(value);hint=hintText;setSingleLine(true);setTextColor(ink);setHintTextColor(muted);textSize=15f
+        setPadding(dp(12),dp(10),dp(12),dp(10));minimumHeight=dp(48);background=shape(bg,12,line)
+        if(secret){inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD;isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO}
+    }
+    private fun formLabel(form:LinearLayout,label:String,view:View){
+        form.addView(text(label,12f,muted,true).apply{setPadding(0,dp(14),0,dp(6))})
+        form.addView(view)
+    }
+    private fun archiveSpinner(labels:List<String>)=Spinner(this).apply{
+        background=shape(bg,12,line);minimumHeight=dp(48);setPadding(dp(8),0,dp(8),0)
+        adapter=object:ArrayAdapter<String>(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,labels){
+            override fun getView(position:Int,convertView:View?,parent:ViewGroup):View=text(getItem(position).orEmpty()+"  ▾",14f,ink,true).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(8),0,dp(8),0);minHeight=dp(48)}
+            override fun getDropDownView(position:Int,convertView:View?,parent:ViewGroup):View=text(getItem(position).orEmpty(),15f,ink).apply{setPadding(dp(16),dp(12),dp(16),dp(12));background=shape(surface,0);minHeight=dp(48)}
+        }
+        setPopupBackgroundDrawable(shape(surface,10,line))
+    }
+    private fun destinationField(form:LinearLayout,initial:String):EditText {
+        val dest=archiveField(initial,"Destination folder")
+        formLabel(form,"Save in",dest)
+        if(!elevated&&isGranted())form.addView(button("Choose folder…"){folderTarget=dest;startActivityForResult(PickerContract.internalFolder(this,dest.text.toString()),103)},LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(6)})
+        return dest
+    }
+    private fun passwordField(form:LinearLayout,initial:String=""):Pair<EditText,TextView> {
+        val pass=archiveField(initial,"No password",true)
+        formLabel(form,"Password",pass)
+        val controls=row()
+        val hint=text("",12f,muted).apply{setPadding(0,dp(6),0,dp(6))}
+        val show=CheckBox(this).apply{
+            text="Show";setTextColor(ink);textSize=12f;buttonTintList=android.content.res.ColorStateList.valueOf(accent)
+            setOnCheckedChangeListener{_,checked->
+                pass.inputType=InputType.TYPE_CLASS_TEXT or if(checked)InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+                pass.setSelection(pass.text.length)
+            }
+        }
+        controls.addView(hint,LinearLayout.LayoutParams(0,-2,1f));controls.addView(show);form.addView(controls)
+        return pass to hint
+    }
+    private fun archiveForm(title:String,subtitle:String,form:LinearLayout,positive:String,onSubmit:(Dialog)->Unit):Dialog{
+        val dialog=Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val panel=column().apply{background=shape(surface,22,line);setPadding(dp(20),dp(20),dp(20),dp(16));isFocusableInTouchMode=true}
+        panel.addView(text(title,22f,ink,true));panel.addView(text(subtitle,13f,muted).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(6),0,dp(6))})
+        panel.addView(form)
+        val buttons=row().apply{setPadding(0,dp(12),0,0)}
+        appendButton(buttons,"Cancel"){dialog.dismiss()}
+        appendButton(buttons,positive,true){onSubmit(dialog)}
+        panel.addView(buttons)
+        dialog.setContentView(ScrollView(this).apply{isFillViewport=false;addView(panel)})
+        dialog.window?.apply{
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT));addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);setDimAmount(.42f)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            setWindowAnimations(0);requestFastDisplay(this,null)
+        }
+        dialog.show();dialog.window?.setLayout((resources.displayMetrics.widthPixels-dp(32)).coerceAtMost(dp(480)),-2)
+        panel.requestFocus();motion.enter(panel,yDp=8f,scale=.98f,duration=155L,alpha=.9f)
+        dialog.setOnDismissListener{if(folderTarget!=null&&folderTarget?.isAttachedToWindow==false)folderTarget=null}
+        return dialog
+    }
     private fun compress(files:List<Item>){
         if(files.isEmpty()||!localArchive())return
-        val formats=arrayOf("ZIP","7z","TAR","TAR.GZ","TAR.BZ2","TAR.XZ")
-        val endings=arrayOf(".zip",".7z",".tar",".tar.gz",".tar.bz2",".tar.xz")
-        val form=column().apply{setPadding(dp(22),dp(10),dp(22),0)}
-        val name=EditText(this).apply {hint="Archive name";setSingleLine(true);setText(if(files.size==1)files.first().name.substringBeforeLast('.',files.first().name) else "Archive")}
-        val format=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,formats)}
-        val level=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,arrayOf("Store / fastest","Normal","Maximum"));setSelection(1)}
+        val single=files.singleOrNull()
+        val formats=ArchiveFormat.choices(single!=null&&!single.directory&&!single.link)
+        val form=column()
+        var chosen=formats.first()
+        fun defaultName(f:ArchiveFormat)=ArchiveFormat.defaultName(single?.name,single?.directory==true,f)
+        val name=archiveField(defaultName(chosen),"Archive filename")
+        formLabel(form,"Archive filename",name)
+        val dest=destinationField(form,single?.let{File(it.path).parent}?:current)
+        val format=archiveSpinner(formats.map{it.label});format.contentDescription="Archive format"
+        formLabel(form,"Format",format)
+        val detail=text(chosen.description,12f,muted).apply{setPadding(0,dp(6),0,0)};form.addView(detail)
+        val level=archiveSpinner(chosen.levels.map{it.first});level.contentDescription="Compression level"
+        level.setSelection(chosen.levels.indexOfFirst{it.first=="Balanced"}.coerceAtLeast(0))
+        formLabel(form,"Compression level",level)
+        val (password,passwordHint)=passwordField(form)
+        passwordHint.text="Optional · AES-256 content encryption"
+        val encryptionInfo=text("File names are not encrypted.",12f,muted);form.addView(encryptionInfo)
         format.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
             override fun onNothingSelected(parent:AdapterView<*>?){}
-            override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){level.isEnabled=position!=1&&position!=2}
+            override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
+                val next=formats[position]
+                if(next==chosen)return
+                val old=chosen
+                name.setText(if(name.text.toString()==defaultName(old))defaultName(next) else ArchiveFormat.changeName(name.text.toString(),old,next))
+                chosen=next;detail.text=next.description
+                val options=next.levels
+                level.adapter=archiveSpinner(options.map{it.first}).adapter
+                level.setSelection(options.indexOfFirst{it.first=="Balanced"}.coerceAtLeast(0));level.isEnabled=options.size>1
+                passwordHint.text=if(next.encrypted)"Optional · AES-256 content encryption" else "This format does not support passwords."
+                encryptionInfo.visibility=if(next.encrypted)View.VISIBLE else View.GONE
+                // Never silently discard a previously entered password.
+                password.isEnabled=next.encrypted||password.text.isNotEmpty()
+                if(!next.encrypted&&password.text.isNotEmpty())password.error="Clear password or choose ZIP / 7z."
+                else password.error=null
+            }
         }
-        val password=EditText(this).apply{hint="Optional password (ZIP / 7z)";isSingleLine=true;inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD}
-        fun field(label:String,view:View){form.addView(text(label,12f,muted,true).apply{setPadding(0,dp(12),0,dp(4))});form.addView(view)}
-        field("Name",name);field("Format",format);field("Compression",level);field("Password",password)
-        val dialog=AlertDialog.Builder(this).setTitle("Create archive").setView(form).setPositiveButton("Create",null).setNegativeButton("Cancel",null).create()
-        dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-            val value=name.text.toString().trim();if(value.isEmpty()){name.error="Required";return@setOnClickListener}
-            val suffix=endings[format.selectedItemPosition]
-            val pass=password.text.toString()
-            if(pass.isNotEmpty()&&format.selectedItemPosition>1){password.error="Choose ZIP or 7z";return@setOnClickListener}
-            val out=if(value.endsWith(suffix,true))value else value+suffix
+        archiveForm("Create archive",if(single!=null)single.name else "${files.size} selected items",form,"Compress"){dialog->
+            val value=name.text.toString().trim();val destination=dest.text.toString().trim()
+            if(value.isEmpty()||value.contains('/')||value.contains('\\')||value=="."||value==".."){name.error="Enter a valid filename";return@archiveForm}
+            if(destination.isEmpty()||!destination.startsWith("/")){dest.error="Enter an absolute folder path";return@archiveForm}
+            val selectedFormat=formats[format.selectedItemPosition];val pass=password.text.toString()
+            if(pass.isNotEmpty()&&!selectedFormat.encrypted){password.error="Clear password or choose ZIP / 7z";return@archiveForm}
+            val out=selectedFormat.outputName(value)
+            val compressionLevel=selectedFormat.levels[level.selectedItemPosition.coerceIn(0,selectedFormat.levels.lastIndex)].second
+            val req=request("archive_create","path" to destination,"name" to out,"paths" to JSONArray(files.map{it.path}),"password" to pass,"level" to compressionLevel)
             dialog.dismiss()
-            val req=request("archive_create","path" to current,"name" to out,"paths" to JSONArray(files.map{it.path}),"password" to pass,"level" to intArrayOf(0,6,9)[level.selectedItemPosition])
             if(!elevated)mutate(req,"Creating archive","Archive created")
             else {
-                val destination=current
                 task("Creating archive",true,{
                     val stage=File(sharedRoot(),".rift-stage-"+UUID.randomUUID());if(!stage.mkdir())throw java.io.IOException("Cannot create staging folder")
                     try{
@@ -758,8 +915,7 @@ class MainActivity : Activity() {
                     }catch(e:Exception){throw java.io.IOException((e.message?:"Creation failed")+"\nStaging folder: "+stage.absolutePath)}
                 },{toast("Archive created");load()})
             }
-        }}
-        dialog.show()
+        }
     }
     private fun stageArchive(item:Item,privileged:Boolean):String{
         if(!privileged)return item.path
@@ -795,25 +951,20 @@ class MainActivity : Activity() {
     }
     private fun archiveItemMenu(item:Item){
         val a=archive?:return
-        val choices=mutableListOf("Extract","Rename","Delete")
-        if(!item.directory)choices.addAll(0,listOf("Open with…","Share"))
-        AlertDialog.Builder(this).setTitle(item.name).setItems(choices.toTypedArray()){_,i->when(choices[i]){
-            "Extract"->extractDialog(a.item,a.password,listOf(item.path))
-            "Rename"->inputDialog("Rename member",item.name,"New name"){archiveEdit(request("archive_edit","action" to "rename","member" to item.path,"name" to it))}
-            "Delete"->archiveDelete(listOf(item.path))
-            "Open with…"->openMember(a,item,false);"Share"->openMember(a,item,true)
-        }}.show()
+        val primary=mutableListOf(SheetAction("Extract","download"){extractDialog(a.item,a.password,listOf(item.path))})
+        if(!item.directory){primary.add(SheetAction("Open","open"){openMember(a,item,false)});primary.add(SheetAction("Share","share"){openMember(a,item,true)})}
+        else primary.add(SheetAction("Browse","folder"){activate(item)})
+        val editable=!a.elevatedOrigin&&extension(a.item.name) in setOf("zip","7z")
+        val options=mutableListOf(SheetAction("Select multiple","select"){toggle(item)})
+        if(editable)options.add(SheetAction("Rename member","edit"){inputDialog("Rename member",item.name,"New name"){archiveEdit(request("archive_edit","action" to "rename","member" to item.path,"name" to it))}})
+        actionSheet(item.name,a.item.name,item,primary,listOf(options,if(editable)listOf(SheetAction("Delete member","delete",true){archiveDelete(listOf(item.path))}) else emptyList()))
     }
     private fun archiveSelection(){
-        val a=archive?:return
-        val choices=mutableListOf("Extract selected","Delete selected","Select all loaded")
-        if(selected.size==1)choices.add("Rename")
-        AlertDialog.Builder(this).setTitle("${selected.size} selected").setItems(choices.toTypedArray()){_,i->when(choices[i]){
-            "Extract selected"->extractDialog(a.item,a.password,selectedItems().map{it.path})
-            "Delete selected"->archiveDelete(selectedItems().map{it.path})
-            "Select all loaded"->{selected.addAll(items.map{it.path});renderList()}
-            "Rename"->{val item=selectedItems().first();inputDialog("Rename member",item.name,"New name"){archiveEdit(request("archive_edit","action" to "rename","member" to item.path,"name" to it))}}
-        }}.show()
+        val a=archive?:return;val s=selectedItems();if(s.isEmpty())return
+        val editable=!a.elevatedOrigin&&extension(a.item.name) in setOf("zip","7z")
+        val options=mutableListOf(SheetAction("Select all loaded","select"){selected.addAll(items.filterNot{it.link}.map{it.path});renderList()},SheetAction("Clear selection","×"){selected.clear();renderList()})
+        if(editable&&s.size==1)options.add(SheetAction("Rename member","edit"){val item=s.first();inputDialog("Rename member",item.name,"New name"){archiveEdit(request("archive_edit","action" to "rename","member" to item.path,"name" to it))}})
+        actionSheet("${s.size} selected",a.item.name,null,listOf(SheetAction("Extract","download"){extractDialog(a.item,a.password,s.map{it.path})}),listOf(options,if(editable)listOf(SheetAction("Delete selected","delete",true){archiveDelete(s.map{it.path})}) else emptyList()))
     }
     private fun archiveDelete(members:List<String>){
         AlertDialog.Builder(this).setTitle("Delete archive members?").setMessage("The archive will be rebuilt and tested. A backup of the original will be kept.")
@@ -858,22 +1009,23 @@ class MainActivity : Activity() {
         })
     }
     private fun passwordPrompt(submit:(String)->Unit){
-        val field=EditText(this).apply{hint="Archive password";inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD}
-        val wrap=column().apply{setPadding(dp(22),0,dp(22),0);addView(field)}
-        AlertDialog.Builder(this).setTitle("Archive password").setView(wrap).setPositiveButton("Continue"){_,_->submit(field.text.toString())}.setNegativeButton("Cancel",null).show()
+        val form=column();val (field,hint)=passwordField(form);hint.text="Password is used only for this archive."
+        archiveForm("Archive password","Enter the password to unlock the contents.",form,"Continue"){d->val value=field.text.toString();d.dismiss();submit(value)}
     }
-    private fun extractDialog(item:Item,password:String,members:List<String>?=null){
+    private fun extractDialog(item:Item,password:String,members:List<String>?=null,initialDestination:String?=null,initialName:String?=null){
+        if(!localArchive())return
         val base=item.name.replace(Regex("(?i)\\.(tar\\.(gz|bz2|xz)|zip|7z|rar|tar|tgz|tbz2|txz|gz|bz2|xz|apk|jar)$"),"").ifBlank{"Extracted"}
-        val form=column().apply{setPadding(dp(22),dp(8),dp(22),0)}
-        val dest=EditText(this).apply{setText(current);hint="Destination folder";isSingleLine=true}
-        val name=EditText(this).apply{setText(base);hint="New folder name";isSingleLine=true}
-        val pass=EditText(this).apply{hint="Password (optional)";setText(password);inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD}
-        form.addView(text("Destination folder",12f,muted,true));form.addView(dest)
-        if(!elevated&&isGranted())form.addView(button("Browse destination"){folderTarget=dest;startActivityForResult(PickerContract.internalFolder(this,dest.text.toString()),103)})
-        form.addView(text("Extract into a new folder",12f,muted,true));form.addView(name)
-        form.addView(text("Password",12f,muted,true));form.addView(pass)
-        AlertDialog.Builder(this).setTitle("Extract archive").setView(form).setPositiveButton("Extract"){_,_->
-            val destination=dest.text.toString();val output=name.text.toString();val pw=pass.text.toString();val a=archive?.takeIf{it.item.path==item.path}
+        val form=column()
+        val dest=destinationField(form,initialDestination?:File(item.path).parent?:current)
+        val name=archiveField(initialName?:base,"New folder name")
+        formLabel(form,"New folder name",name)
+        form.addView(text("Rift creates a new folder and does not overwrite existing files.",12f,muted).apply{setPadding(0,dp(7),0,0)})
+        val (pass,hint)=passwordField(form,password);hint.text="Required for encrypted archives."
+        archiveForm("Extract archive",if(members==null)item.name else "${members.size} selected archive members",form,"Extract"){d->
+            val destination=dest.text.toString().trim();val output=name.text.toString().trim();val pw=pass.text.toString();val a=archive?.takeIf{it.item.path==item.path}
+            if(destination.isEmpty()||!destination.startsWith("/")){dest.error="Enter an absolute folder path";return@archiveForm}
+            if(output.isEmpty()||output.contains('/')||output.contains('\\')||output=="."||output==".."){name.error="Enter a valid folder name";return@archiveForm}
+            d.dismiss()
             val privileged=a?.elevatedOrigin?:elevated
             task("Extracting",true,{
                 val working=a?.working?:stageArchive(item,privileged)
@@ -888,8 +1040,12 @@ class MainActivity : Activity() {
                         catch(e:Exception){throw java.io.IOException((e.message?:"Extraction failed")+"\nStaging folder: "+stage.absolutePath)}
                     }else execute(req,false)
                 }finally{if(a==null&&privileged)File(working).parentFile?.deleteRecursively()}
-            },{toast("Extracted");load()})
-        }.setNegativeButton("Cancel",null).show()
+            },{toast("Extracted");load()},{msg->
+                AlertDialog.Builder(this).setTitle("Extraction failed").setMessage(msg)
+                    .setPositiveButton("Retry…"){_,_->extractDialog(item,"",members,destination,output)}
+                    .setNegativeButton("Close",null).show();renderList()
+            })
+        }
     }
     private fun testArchive(item:Item,password:String){
         val a=archive?.takeIf{it.item.path==item.path};val privileged=a?.elevatedOrigin?:elevated

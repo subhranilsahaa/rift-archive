@@ -285,3 +285,38 @@ fn lazy_index_metadata_filtering_and_paging() {
     assert_eq!(page3["items"].as_array().unwrap().len(),107);
     call(json!({"op":"picker_cancel","session":"lazy-metadata-test","generation":5}));
 }
+
+#[test]
+fn archive_formats_levels_and_failed_password_cleanup() {
+    let root=tempfile::tempdir().unwrap();
+    let p=root.path();
+    let source=p.join("sample.txt");
+    let payload=b"Rift archive test data\n".repeat(4096);
+    fs::write(&source,&payload).unwrap();
+    for (i,(format,level,password)) in [
+        ("zip",0,""),("zip",9,"secret"),("7z",1,""),("7z",6,"secret"),("7z",9,"secret"),
+        ("gz",3,""),("bz2",6,""),("xz",9,""),
+    ].into_iter().enumerate(){
+        let name=format!("sample-{i}.{format}");
+        call(json!({"op":"archive_create","path":p,"name":name,"paths":[source],"password":password,"level":level}));
+        let archive=p.join(&name);
+        if !password.is_empty() {
+            fails(json!({"op":"archive_extract","path":archive,"destination":p,"name":"wrong","password":"invalid"}));
+            assert!(!p.join("wrong").exists());
+        }
+        let dest=format!("decoded-{i}");
+        call(json!({"op":"archive_extract","path":archive,"destination":p,"name":dest,"password":password}));
+        let output=if matches!(format,"gz"|"bz2"|"xz"){format!("sample-{i}")}else{"sample.txt".to_owned()};
+        assert_eq!(fs::read(p.join(dest).join(output)).unwrap(),payload);
+    }
+    for format in ["tar","tar.gz","tar.bz2","tar.xz","gz","bz2","xz"] {
+        let name=format!("encrypted.{format}");
+        fails(json!({"op":"archive_create","path":p,"name":name,"paths":[source],"password":"secret"}));
+        assert!(!p.join(name).exists());
+    }
+    let another=p.join("another.txt");fs::write(&another,b"a").unwrap();
+    fails(json!({"op":"archive_create","path":p,"name":"multi.gz","paths":[source,another]}));
+    assert!(!p.join("multi.gz").exists());
+    assert!(!fs::read_dir(p).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with(".rift-extract-")));
+    assert_eq!(fs::read(source).unwrap(),payload);
+}

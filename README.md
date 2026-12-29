@@ -16,8 +16,8 @@ Shizuku is a bound UserService, not a simulated toggle. It calls the same Rust J
 ## Features
 - AOSP-inspired navigation drawer, clickable breadcrumbs, recycled native list/grid, go-to-path, internal/removable locations, hidden files, recursive and folder search, file-type categories, sorting, bookmarks and multi-select.
 - Highest available refresh rate at the active resolution requested on launch/focus/resume; Android or the display driver can override it. API 35+ also requests the rate on the file list/grid. Actual and requested refresh are visible in About.
-- Create folder/empty file, rename, copy, move, delete with confirmation, properties, open/share with read-only Android URI.
-- Create and read ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ. Decode RAR, standalone GZ/BZ2/XZ, ZIP-based APK/JAR. RAR is reading/extraction/testing only. ZIP and 7z password protection; reader supports password entry for encrypted RAR. 7z uses default LZMA2 settings.
+- Create folder/empty file, rename, copy, move, delete with confirmation, properties, open/share with read-only Android URI. Long-press or tap an item’s overflow to open themed contextual actions; multi-select is an explicit action. Archives have direct Browse, Extract and Test actions.
+- Create and read ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, and single-file GZIP/BZIP2/XZ. Decode RAR and ZIP-based APK/JAR. RAR is reading/extraction/testing only. ZIP and 7z support AES-256 content encryption (not encrypted filenames); reader supports password entry for encrypted RAR. Choose format-specific speed/compression settings; 7z uses memory-bounded LZMA2 presets.
 - Browse archive members as virtual directories; open/share individual files, extract selected members or the entire archive, and test integrity. ZIP/7z add, rename and delete rebuild and test a replacement before saving an original backup. Raw .001 volume splitting/joining and bounded UTF-8 text editing with backup. Extraction rejects traversal and unsafe member types, uses staging, no overwrite by default, and limits total decoded size to 16 GiB and 50,000 entries. RAR decoding streams through a bounded callback rather than allocating the entire member.
 - Day/night Android theme. No network permission, account or ads.
 
@@ -48,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.4.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.5.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -78,3 +78,6 @@ A dedicated Android GET_CONTENT activity provides single/multiple selection, MIM
 ## v0.3.3 native compiler optimisation
 - Rust release builds use fat link-time optimisation, a single code generation unit, level 3 and no debug info. Development builds are unchanged.
 - Reproduce the controlled profiles comparison with `benchmarks/run-profiles.sh`. See [performance results and limitations](docs/PERFORMANCE.md#v033-release-profile-comparison).
+
+### Pre-release distribution
+Every completed version build should be published as a GitHub pre-release with the same local development signing certificate, signed APK, SHA-256, matching Git tag and validation notes. Do not confuse the separately signed GitHub CI debug artifact with an upgrade-compatible release APK.

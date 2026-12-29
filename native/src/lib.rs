@@ -447,9 +447,12 @@ fn create_archive(dst:&Path,src:&[PathBuf],password:&str,level:i64)->Result<()> 
         },
         "7z"=>{
             let mut z=sevenz_rust::SevenZWriter::new(f)?;
-            if !password.is_empty() {
-                z.set_content_methods(vec![sevenz_rust::AesEncoderOptions::new(password.into()).into(),sevenz_rust::SevenZMethod::LZMA2.into()]);
-            }
+            // Limit the LZMA2 preset on Android-sized heaps; 7z stores the
+            // actual dictionary in the header. The UI exposes Fast / Balanced / High.
+            let preset=match level {0..=2=>1,3..=6=>3,_=>5};
+            let method=sevenz_rust::lzma::LZMA2Options::with_preset(preset).into();
+            let methods=if password.is_empty(){vec![method]}else{vec![sevenz_rust::AesEncoderOptions::new(password.into()).into(),method]};
+            z.set_content_methods(methods);
             for (p,r,m) in &tree {
                 let e=sevenz_rust::SevenZArchiveEntry::from_path(p,r.to_string_lossy().into_owned());
                 if m.is_dir() {z.push_archive_entry::<File>(e,None)?;}else{z.push_archive_entry(e,Some(File::open(p)?))?;}
@@ -459,8 +462,17 @@ fn create_archive(dst:&Path,src:&[PathBuf],password:&str,level:i64)->Result<()> 
         "tar"=>{tar_write(f,&tree)?;},
         "tgz"=>{tar_write(flate2::write::GzEncoder::new(f,flate2::Compression::new(level.clamp(0,9) as u32)),&tree)?.finish()?;},
         "tbz2"=>{tar_write(bzip2::write::BzEncoder::new(f,bzip2::Compression::new(level.clamp(1,9) as u32)),&tree)?.finish()?;},
-        "txz"=>{tar_write(xz2::write::XzEncoder::new(f,level.clamp(0,9) as u32),&tree)?.finish()?;},
-        _=>return Err(invalid("Choose ZIP, 7z, TAR, TAR.GZ, TAR.BZ2 or TAR.XZ")),
+        "txz"=>{tar_write(xz2::write::XzEncoder::new(f,level.clamp(0,6) as u32),&tree)?.finish()?;},
+        kind @ ("gz"|"bz2"|"xz")=>{
+            if tree.len()!=1 || !tree[0].2.is_file(){return Err(invalid("Single-stream formats require exactly one regular file"));}
+            let mut input=File::open(&tree[0].0)?;
+            match kind {
+                "gz"=>{let mut w=flate2::write::GzEncoder::new(f,flate2::Compression::new(level.clamp(1,9) as u32));io::copy(&mut input,&mut w)?;w.finish()?;},
+                "bz2"=>{let mut w=bzip2::write::BzEncoder::new(f,bzip2::Compression::new(level.clamp(1,9) as u32));io::copy(&mut input,&mut w)?;w.finish()?;},
+                _=>{let mut w=xz2::write::XzEncoder::new(f,level.clamp(1,6) as u32);io::copy(&mut input,&mut w)?;w.finish()?;},
+            }
+        },
+        _=>return Err(invalid("Choose ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2 or XZ")),
     }
     stage.as_file().sync_all()?;
     stage.persist_noclobber(dst).map_err(|e|e.error)?;
