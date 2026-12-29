@@ -1,0 +1,15 @@
+.gradle/
+**/build/
+native/target/
+.manual-build/
+local.properties
+.idea/
+*.iml
+development-signing/*.keystore
+*.idsig
+
+# Generated JNI outputs (rebuild with scripts/build-native.sh)
+app/src/main/jniLibs/
+*.apk
+*.jks
+*.keystore

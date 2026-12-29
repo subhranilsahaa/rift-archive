@@ -1,0 +1,30 @@
+# Validation record — v0.1.0
+
+## Completed
+- Native host build and six passing Rust integration tests, with both optional real archive fixtures enabled:
+  - filesystem creating, listing, copying, moving, renaming, deleting and collision handling;
+  - ZIP and AES ZIP round trips;
+  - 7z and encrypted 7z round trips;
+  - TAR, TAR.GZ, TAR.BZ2 and TAR.XZ round trips;
+  - traversal rejection, symlink rejection and privilege scope checks;
+  - listing/testing the supplied APK as ZIP and listing/testing/extracting a RAR fixture.
+- Corrected upstream 7z anti-item bug uncovered by the round-trip tests.
+- Bounded streaming RAR extraction, tested with an upstream public RAR fixture.
+- Cross-compiled real Rust JNI libraries for arm64-v8a and x86_64 using NDK r27c and stripped them.
+- Kotlin UI, AIDL, Android resources and DEX compiled successfully with the Android SDK build pipeline.
+- APK signature v2/v3 verified, native library symbols/ABI and 16 KiB page alignment checked.
+- Delivered build script successfully used with the separately downloaded Android SDK, JDK 17, Gradle 8.9 bundled compiler and exact dependency versions.
+- Build uses a dedicated debug signing key, included privately in source package.
+
+## Not completed
+- Standard Gradle dependency resolution failed in the build environment. The delivered installable APK uses the direct SDK build script instead; the Android Studio/Gradle project and CI workflow are provided but not verified end-to-end here.
+- A software Android emulator was downloaded and launched, but it did not finish booting to an ADB-accessible state in the available smoke-test window. No physical Android device was connected. In-app UI behavior and the live Shizuku authorization/binder handshake still require device testing.
+- OEM access restrictions, especially on newer Android versions, vary. The Shizuku implementation is compiled against the official API and uses a real UserService; no claim of successful execution on a real device is made.
+
+## Suggested first device test
+1. Install the APK; open it and grant storage access.
+2. Create a disposable folder and empty file. Rename, copy, move and delete test items.
+3. Select test files and create a ZIP and a password-protected 7z; list, test and extract each.
+4. Start Shizuku 13+ independently and select Shizuku in Rift. Grant the permission prompt.
+5. Confirm Shizuku reports Connected, open Android/data or Android/obb, and test a copy with disposable files only.
+6. Stop Shizuku and verify the app reports disconnected rather than silently switching access modes.

@@ -1,0 +1,24 @@
+[package]
+name = "rift_core"
+version = "0.1.0"
+edition = "2021"
+[lib]
+crate-type = ["cdylib", "rlib"]
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "2.4.2", default-features = false, features = ["deflate", "aes-crypto", "bzip2", "zstd"] }
+tar = "0.4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+bzip2 = { version = "0.5", features = ["static"] }
+xz2 = { version = "0.1", features = ["static"] }
+sevenz-rust = { version = "0.6.1", features = ["aes256", "compress"] }
+tempfile = "3"
+libc = "0.2"
+unrar = "0.5"
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[patch.crates-io]
+sevenz-rust = { path = "vendor/sevenz-rust" }
+unrar = { path = "vendor/unrar" }
