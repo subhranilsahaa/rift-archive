@@ -220,3 +220,16 @@ pub(super) fn query(v:&Value,elevated:bool,cancel:&AtomicBool)->Result<SearchRes
     Ok(SearchResult{rows,truncated,indexing:data.indexing,scanned:data.scanned})
 }
 
+/// Materialize only a page of names; skip entries that vanished or changed type.
+/// next_offset tracks candidates consumed, not output rows, so vanished files
+/// cannot cause duplicates or stuck pagination.
+pub(super) fn materialize_page(rows:&[SharedRow],offset:usize,limit:usize,cancel:&AtomicBool)->Result<(Vec<FileRow>,usize)>{
+    let mut next=offset.min(rows.len());
+    let mut page=Vec::with_capacity(limit.min(rows.len().saturating_sub(next)));
+    while next<rows.len()&&page.len()<limit{
+        if cancel.load(Ordering::Relaxed){return Err(invalid("Search cancelled"));}
+        let row=&rows[next];next+=1;
+        if let Some(row)=row.hydrate(){page.push(row);}
+    }
+    Ok((page,next))
+}
