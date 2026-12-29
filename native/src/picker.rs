@@ -2,7 +2,9 @@
 //! listing; only serialize the visible page. All Android provider access is
 //! handled by the unprivileged UI through Storage Access Framework grants.
 use super::*;
+use serde::Serialize;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
@@ -112,16 +114,47 @@ fn sorted(rows:&mut [FileRow],v:&Value){
 fn row_json(r:&FileRow,v:&Value)->Value{
     json!({"name":r.name,"path":r.path.to_string_lossy(),"directory":r.directory,"size":r.size,"modified":r.modified,"added":r.added,"mime":if r.directory{"vnd.android.document/directory"}else{permitted_mime(&r.name,v)}})
 }
-fn result(s:&Snapshot,offset:usize,cancel:&AtomicBool)->Result<Value>{
+// Serialize the visible page directly. Borrow names and paths from immutable
+// snapshots, avoiding the repeated FileRow clones and per-row JSON maps on a
+// warm search. Serde still performs the identical JSON escaping and number encoding.
+#[derive(Serialize)]
+struct PageRow<'a>{
+    name:&'a str,path:Cow<'a,str>,directory:bool,size:u64,modified:u64,added:u64,mime:&'a str,
+}
+#[derive(Serialize)]
+struct PageResult<'a>{
+    items:Vec<PageRow<'a>>,total:usize,next_offset:usize,truncated:bool,indexing:bool,scanned:usize,
+}
+#[derive(Serialize)]
+struct Success<T>{ok:bool,data:T}
+fn success<T:Serialize>(data:T)->Result<String>{Ok(serde_json::to_string(&Success{ok:true,data})?)}
+fn page_row<'a>(name:&'a str,path:&'a Path,directory:bool,size:u64,modified:u64,added:u64,options:&'a Value)->PageRow<'a>{
+    PageRow{name,path:path.to_string_lossy(),directory,size,modified,added,mime:if directory{"vnd.android.document/directory"}else{permitted_mime(name,options)}}
+}
+fn result(s:&Snapshot,offset:usize,cancel:&AtomicBool)->Result<String>{
     let offset=offset.min(s.rows.len());
-    let (items,next)=match &s.rows{
-        SnapshotRows::Files(rows)=>(rows.iter().skip(offset).take(PICK_PAGE).map(|r|row_json(r,&s.options)).collect::<Vec<_>>(),offset.saturating_add(PICK_PAGE).min(rows.len())),
+    let mut items=Vec::with_capacity(PICK_PAGE.min(s.rows.len().saturating_sub(offset)));
+    let next=match &s.rows{
+        SnapshotRows::Files(rows)=>{
+            for r in rows.iter().skip(offset).take(PICK_PAGE){
+                items.push(page_row(&r.name,&r.path,r.directory,r.size,r.modified,r.added,&s.options));
+            }
+            offset.saturating_add(PICK_PAGE).min(rows.len())
+        }
         SnapshotRows::Indexed(rows)=>{
-            let (page,next)=search_index::materialize_page(rows,offset,PICK_PAGE,cancel)?;
-            (page.iter().map(|r|row_json(r,&s.options)).collect(),next)
+            // next_offset counts consumed candidates, including vanished rows.
+            let mut next=offset;
+            while next<rows.len()&&items.len()<PICK_PAGE{
+                if cancel.load(Ordering::Relaxed){return Err(invalid("Search cancelled"));}
+                let r=&rows[next];next+=1;
+                if let Some((size,modified))=r.metadata(){
+                    items.push(page_row(&r.name,&r.path,r.directory,size,modified,modified,&s.options));
+                }
+            }
+            next
         }
     };
-    Ok(json!({"items":items,"total":s.rows.len(),"next_offset":next,"truncated":s.truncated,"indexing":s.indexing,"scanned":s.scanned}))
+    success(PageResult{items,total:s.rows.len(),next_offset:next,truncated:s.truncated,indexing:s.indexing,scanned:s.scanned})
 }
 fn scan_one(v:&Value,cancel:&AtomicBool,remaining:&mut usize)->Result<Snapshot>{
     let root=root_path(v)?;
@@ -197,7 +230,7 @@ fn scan(v:&Value,cancel:&AtomicBool)->Result<Snapshot>{
         let mut options=v.clone();if let Some(o)=options.as_object_mut(){o.remove("added_dates");}Ok(Snapshot{rows:SnapshotRows::Files(combined),truncated,indexing:false,scanned:0,options})
     }else{scan_one(v,cancel,&mut budget)}
 }
-pub(super) fn dispatch(v:&Value,elevated:bool)->Result<Value>{
+pub(super) fn dispatch(v:&Value,elevated:bool)->Result<String>{
     if elevated{return Err(invalid("Picker sessions run only in the ordinary app"));}
     match string(v,"op")?{
         "picker_begin"=>{
@@ -234,14 +267,14 @@ pub(super) fn dispatch(v:&Value,elevated:bool)->Result<Value>{
             let id=session_id(v)?;let gen=generation(v)?;
             let mut sessions=store().lock().map_err(|_|invalid("Picker unavailable"))?;
             if sessions.get(id).is_some_and(|s|s.generation<=gen){if let Some(s)=sessions.remove(id){s.cancelled.store(true,Ordering::Relaxed);}}
-            Ok(json!({}))
+            success(json!({}))
         },
         "picker_validate"=>{
             let root=root_path(v)?;let p=scoped(Path::new(string(v,"path")?),&root)?;
             let m=not_link(&p)?;
             let row=FileRow::from_metadata(p.clone(),p.file_name().unwrap_or_default().to_string_lossy().into_owned(),&m);
             if row.directory!=v["folders_only"].as_bool().unwrap_or(false)||!matching(&row,v){return Err(invalid("This selection is not permitted"));}
-            let mut j=row_json(&row,v);j["mime"]=json!(permitted_mime(&row.name,v));Ok(j)
+            let mut j=row_json(&row,v);j["mime"]=json!(permitted_mime(&row.name,v));success(j)
         },
         _=>Err(invalid("Unknown picker operation"))
     }

@@ -1,5 +1,41 @@
 # Rift performance measurements
 
+## Latest — v0.3.7 search optimization and file-operation benchmark (29 December 2026)
+
+A [successful paired GitHub Actions run](https://github.com/subhranilsahaa/rift-archive/actions/runs/52529927834) tested the direct picker-page serialization candidate `77e0993e9b53bc0ed8d4c959ce32dad80ebdab53` versus the original v0.3.6 engine `b407456d3e561ed30924eb2dcb36f4a9e1b0b387`. The v0.3.7 engine includes the tested candidate unchanged. Exact logged environmental details, per-round medians and p95: [raw data](../benchmarks/results/search-fileops-0.3.7-20261229.txt).
+
+### Cached search
+
+The index, cancellation, filtering, ordering, symlink handling and metadata hydration policy remain unchanged. Instead of building intermediate JSON objects and cloning visible indexed rows, the picker now uses typed borrowed rows and directly serializes its existing response envelope. JSON escaping, page offsets, session validation, and restricted-search owned-row materialization remain intact. A new regression test checks escaped/Unicode names, the same indexed and direct listing response, and generation cancellation.
+
+Same Ubuntu 24.04 x86-64 runner (AMD EPYC 9V45, Rust 1.88.0, Temurin 17.0.21.1), two alternating old/new and new/old rounds, identical generated fixtures, 10 warmups + 25 timed trials per engine/workload/round. Values below are the median of the two round medians in milliseconds (average of two). Cold means a fresh in-memory index on warm filesystem caches; Java's cached baseline is a linear cached NIO filename list. This is a host-engine test, not an Android end-to-end or stock Files benchmark.
+
+| Search workload | Rust v0.3.6 | Rust candidate | Java NIO | Java/candidate |
+|---|---:|---:|---:|---:|
+| 10k selective cached | 0.1825 | 0.0405 | 0.1060 | 2.62× |
+| 50k selective cached | 0.4615 | 0.1015 | 0.8390 | 8.27× |
+| 10k broad cached (all match) | 0.8960 | 0.5545 | 3.2265 | 5.82× |
+| 10k selective cold complete | 8.2125 | 8.1585 | 29.7240 | 3.64× |
+| 50k selective cold complete | 38.2105 | 38.3405 | 129.5345 | 3.38× |
+| 10k broad cold complete | 12.3705 | 12.3880 | 31.4570 | 2.54× |
+
+10k selective warm latency improved by 77.8% (4.51×); 50k warm latency improved by 78.0% (4.55×). Warm medians improved in both rounds and both selective and broad fixtures. The optimization doesn't promise faster cold scans: 50k and broad cold aggregate medians increased slightly, and broad progressive first matching result varied. No new native-on-phone timings.
+
+### File copy and same-volume cut/move
+
+The same run measured Rift's actual JSON dispatcher versus a conventional Java NIO workflow: `Files.copy` for one file, recursive `walkFileTree` + `Files.copy` for a directory, `Files.move` for same-volume moves. Fixtures used a generated nonsparse 64 MiB file and 1,000 × 4 KiB files in ten folders. Each strategy ran 5 warmups and 15 measured operations per workload per round, alternating Rust/Java then Java/Rust. Verification of the destination SHA-256, source persistence or removal, and cleanup/reversal ran outside the timed region. No user files were used. Reported median is the average of the two round medians.
+
+| Workload | Rift Rust (ms) | Java NIO (ms) | Result |
+|---|---:|---:|---|
+| Copy 64 MiB file | 17.032 | 16.884 | Essentially tied; Java slightly faster |
+| Copy 1,000 × 4 KiB tree | 28.985 | 32.041 | Rift ~1.11× faster (9.5% lower latency) |
+| Same-volume move 64 MiB file | 0.0400 | 0.0160 | Java 2.50× faster (0.024 ms difference) |
+| Same-volume move tree | 0.0355 | 0.0170 | Java 2.09× faster (0.0185 ms difference) |
+
+Rift stages copies and uses no-replace publishing and validation; the Java comparator copies directly without identical staging or protection against concurrent destination creation. Rust's 64 MiB copy had a worse p95 (~32.9–33.6 ms vs Java ~17.1–19.0 ms). Both moves are same-filesystem metadata renames, not 64 MiB byte transfers. This is warm-cache host completion time, not durable fsync throughput, physical Android/FUSE or SAF/Shizuku performance, cross-volume move, cloud I/O, UI latency, archive extraction/compression, or battery/thermal testing. Results cannot establish that Rift is faster than specific third-party file managers.
+
+Reproduce via `bash benchmarks/run-search-fileops.sh b407456d3e561ed30924eb2dcb36f4a9e1b0b387` or **Search and file operations benchmark** Actions workflow. It checks out the baseline in a temporary worktree, runs native regression tests, and generates disposable fixtures.
+
 ## Latest — v0.3.6 current-engine benchmark (29 December 2026)
 
 A fresh successful [GitHub Actions benchmark](https://github.com/subhranilsahaa/rift-archive/actions/runs/52527193055) measured Rift's **current v0.3.6 Rust engine** at source commit `a077dd1f50da587ade52ecb4c1af6509cb802121` (only the benchmark workflow differs from v0.3.6 commit `b407456d3e561ed30924eb2dcb36f4a9e1b0b387`). Raw logged summary: [current-engine-0.3.6-20261229.txt](../benchmarks/results/current-engine-0.3.6-20261229.txt).

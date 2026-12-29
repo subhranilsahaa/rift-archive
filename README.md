@@ -48,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.6.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.7.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -85,6 +85,11 @@ A dedicated Android GET_CONTENT activity provides single/multiple selection, MIM
 - Preserve archive encryption policy during ZIP/7z edits; encrypted 7z headers no longer fall back to plaintext.
 - Keep previous search rows visible but inactive while replacement results load; highlight filename matches and jump to containing folders.
 - Benchmarked and rejected deferred postings due to worse repeat-search performance. See [audit response](docs/AUDIT_RESPONSE.md) and [measurements](docs/PERFORMANCE.md#v036-audit-experiment-not-shipped).
+
+## v0.3.7 gestures and search performance
+- Swipe down from the contextual action sheet; short swipes snap back and ordinary scrolling is retained.
+- Native Android 14+ predictive back progress/cancellation, Android 13 back callbacks, and earlier Android back behavior.
+- Direct typed picker-page serialization: fresh paired tests measured 0.0405 ms for a cached 10k selective query versus 0.1060 ms Java NIO; no changes to index matching or file operation security. See [validation](docs/GESTURE_VALIDATION.md) and [paired search/file copy and move benchmarks](docs/PERFORMANCE.md#latest--v037-search-optimization-and-file-operation-benchmark-29-december-2026).
 
 ### Pre-release distribution
 Every completed version build should be published as a GitHub pre-release with the same local development signing certificate, signed APK, SHA-256, matching Git tag and validation notes. Do not confuse the separately signed GitHub CI debug artifact with an upgrade-compatible release APK.

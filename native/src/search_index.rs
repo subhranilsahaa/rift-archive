@@ -45,7 +45,7 @@ impl IndexedRow{
     fn stat(m:&Metadata)->EntryMetadata{
         EntryMetadata{size:m.len(),modified:m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_secs()).unwrap_or(0)}
     }
-    pub(super) fn hydrate(&self)->Option<FileRow>{
+    pub(super) fn metadata(&self)->Option<(u64,u64)>{
         // Never follow a final-component symlink or a changed entry type. Actual file operations
         // still revalidate the complete target path independently.
         let meta=self.metadata.get_or_init(||{
@@ -53,7 +53,11 @@ impl IndexedRow{
             if m.file_type().is_symlink()||!(m.is_file()||m.is_dir())||m.is_dir()!=self.directory{return None;}
             Some(Self::stat(&m))
         }).as_ref()?;
-        Some(FileRow{path:self.path.clone(),name:self.name.clone(),sort_name:self.sort_name.clone(),directory:self.directory,link:false,size:meta.size,modified:meta.modified,added:meta.modified})
+        Some((meta.size,meta.modified))
+    }
+    pub(super) fn hydrate(&self)->Option<FileRow>{
+        let (size,modified)=self.metadata()?;
+        Some(FileRow{path:self.path.clone(),name:self.name.clone(),sort_name:self.sort_name.clone(),directory:self.directory,link:false,size,modified,added:modified})
     }
 }
 pub(super) type SharedRow=Arc<IndexedRow>;

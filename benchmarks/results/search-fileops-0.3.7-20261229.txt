@@ -1,0 +1,110 @@
+Successful Actions run: https://github.com/subhranilsahaa/rift-archive/actions/runs/52529927834
+Selected runner output (exact results):
+rustc 1.88.0 (6b00bc388 2025-06-23)
+Baseline: b407456d3e561ed30924eb2dcb36f4a9e1b0b387
+Candidate: 77e0993e9b53bc0ed8d4c959ce32dad80ebdab53
+Linux runnervmdxvd2 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+Model name:                              AMD EPYC 9V45 96-Core Processor
+rustc 1.88.0 (6b00bc388 2025-06-23)
+openjdk version "17.0.21.1" 2026-11-17
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+=== SEARCH ROUND: old new ===
+SEARCH 10000 old
+Rust cold index + query: median=8.280,p95=8.521
+Rust warm indexed query: median=0.183,p95=0.202
+Rust cold progressive response (may be partial): median=0.059,p95=0.085
+Rust cold first matching result (5ms polling): median=5.809,p95=5.912
+SEARCH 10000 new
+Rust cold index + query: median=8.246,p95=8.497
+Rust warm indexed query: median=0.041,p95=0.046
+Rust cold progressive response (may be partial): median=0.060,p95=0.076
+Rust cold first matching result (5ms polling): median=5.691,p95=5.829
+SEARCH 10000 java
+Java recursive scan + query: median=29.520,p95=31.960
+Java cached indexed query: median=0.108,p95=0.267
+SEARCH 50000 old
+Rust cold index + query: median=38.039,p95=40.745
+Rust warm indexed query: median=0.461,p95=0.478
+Rust cold progressive response (may be partial): median=0.214,p95=0.234
+Rust cold first matching result (5ms polling): median=6.803,p95=6.961
+SEARCH 50000 new
+Rust cold index + query: median=37.596,p95=40.338
+Rust warm indexed query: median=0.100,p95=0.122
+Rust cold progressive response (may be partial): median=0.185,p95=0.212
+Rust cold first matching result (5ms polling): median=6.259,p95=6.342
+SEARCH 50000 java
+Java recursive scan + query: median=130.410,p95=133.469
+Java cached indexed query: median=0.837,p95=1.190
+SEARCH broad old
+Rust cold index + query: median=12.586,p95=13.852
+Rust warm indexed query: median=0.894,p95=1.031
+Rust cold progressive response (may be partial): median=2.055,p95=2.646
+Rust cold first matching result (5ms polling): median=11.745,p95=12.721
+SEARCH broad new
+Rust cold index + query: median=12.431,p95=12.898
+Rust warm indexed query: median=0.546,p95=0.570
+Rust cold progressive response (may be partial): median=2.139,p95=2.606
+Rust cold first matching result (5ms polling): median=11.423,p95=12.197
+SEARCH broad java
+Java recursive scan + query: median=31.608,p95=33.535
+Java cached indexed query: median=3.221,p95=3.589
+=== SEARCH ROUND: new old ===
+SEARCH 10000 new
+Rust cold index + query: median=8.071,p95=8.489
+Rust warm indexed query: median=0.040,p95=0.051
+Rust cold progressive response (may be partial): median=0.053,p95=0.080
+Rust cold first matching result (5ms polling): median=5.634,p95=5.740
+SEARCH 10000 old
+Rust cold index + query: median=8.145,p95=8.343
+Rust warm indexed query: median=0.182,p95=0.198
+Rust cold progressive response (may be partial): median=0.052,p95=0.082
+Rust cold first matching result (5ms polling): median=5.792,p95=5.845
+SEARCH 10000 java
+Java recursive scan + query: median=29.928,p95=31.741
+Java cached indexed query: median=0.104,p95=0.291
+SEARCH 50000 new
+Rust cold index + query: median=39.085,p95=43.894
+Rust warm indexed query: median=0.103,p95=0.119
+Rust cold progressive response (may be partial): median=0.183,p95=0.203
+Rust cold first matching result (5ms polling): median=6.302,p95=6.412
+SEARCH 50000 old
+Rust cold index + query: median=38.382,p95=42.951
+Rust warm indexed query: median=0.462,p95=0.479
+Rust cold progressive response (may be partial): median=0.214,p95=0.325
+Rust cold first matching result (5ms polling): median=6.829,p95=7.030
+SEARCH 50000 java
+Java recursive scan + query: median=128.659,p95=136.917
+Java cached indexed query: median=0.841,p95=1.098
+SEARCH broad new
+Rust cold index + query: median=12.345,p95=13.776
+Rust warm indexed query: median=0.563,p95=0.690
+Rust cold progressive response (may be partial): median=1.713,p95=2.429
+Rust cold first matching result (5ms polling): median=12.098,p95=13.438
+SEARCH broad old
+Rust cold index + query: median=12.155,p95=12.562
+Rust warm indexed query: median=0.898,p95=0.936
+Rust cold progressive response (may be partial): median=1.994,p95=2.730
+Rust cold first matching result (5ms polling): median=11.624,p95=12.480
+SEARCH broad java
+Java recursive scan + query: median=31.306,p95=33.354
+Java cached indexed query: median=3.232,p95=3.674
+=== FILE OPS ROUND: rust java ===
+Rust copy_large_64MiB: median=17.024,p95=32.937
+Rust copy_tree_1000x4KiB: median=28.737,p95=29.637
+Rust move_large_same_volume: median=0.040,p95=0.048
+Rust move_tree_same_volume: median=0.035,p95=0.037
+Java copy_large_64MiB: median=16.895,p95=19.008
+Java copy_tree_1000x4KiB: median=32.091,p95=33.412
+Java move_large_same_volume: median=0.016,p95=0.062
+Java move_tree_same_volume: median=0.017,p95=0.032
+=== FILE OPS ROUND: java rust ===
+Java copy_large_64MiB: median=16.873,p95=17.149
+Java copy_tree_1000x4KiB: median=31.990,p95=49.966
+Java move_large_same_volume: median=0.016,p95=0.038
+Java move_tree_same_volume: median=0.017,p95=0.028
+Rust copy_large_64MiB: median=17.040,p95=33.595
+Rust copy_tree_1000x4KiB: median=29.233,p95=29.904
+Rust move_large_same_volume: median=0.040,p95=0.058
+Rust move_tree_same_volume: median=0.036,p95=0.048

@@ -353,3 +353,27 @@ fn archive_edit_preserves_encryption_and_text_hash() {
         }
     }
 }
+
+#[test]
+fn picker_direct_serialization_preserves_contract(){
+    let _guard=PICKER_TEST_MUTEX.lock().unwrap();
+    let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();
+    let name=if cfg!(windows){"Madan café.txt"}else{"Madan \"café\".txt"};
+    let path=root.join(name);
+    fs::write(&path,b"abc").unwrap();
+    let mut req=json!({"op":"picker_begin","root":root,"path":root,"index_roots":[root],"session":"serialization-test","generation":1,"query":"","mime_types":["*/*"]});
+    let direct=call(req.clone());
+    assert_eq!(direct["items"][0]["name"],name);
+    assert_eq!(direct["items"][0]["path"],path.to_string_lossy().as_ref());
+    assert_eq!(direct["items"][0]["size"],3);
+    assert_eq!(direct["items"][0]["mime"],"text/plain");
+    assert_eq!(direct["next_offset"],1);
+    req["generation"]=json!(2);req["query"]=json!("MADAN");req["indexed"]=json!(true);req["scope_all"]=json!(true);req["recursive"]=json!(true);
+    let indexed=call(req.clone());
+    assert_eq!(indexed["items"],direct["items"]);
+    assert_eq!(indexed["total"],1);
+    assert_eq!(indexed["next_offset"],1);
+    assert_eq!(indexed["indexing"],false);
+    call(json!({"op":"picker_cancel","session":"serialization-test","generation":2}));
+    fails(json!({"op":"picker_page","session":"serialization-test","generation":2,"offset":0}));
+}
