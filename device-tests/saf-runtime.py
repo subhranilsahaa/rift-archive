@@ -40,6 +40,9 @@ adb("shell","am","force-stop","com.google.android.apps.nexuslauncher",check=Fals
 assert "Success" in adb("install","-r",str(tmp/"rift-ci"/"app-debug.apk"))
 assert "Success" in adb("install","-r",str(tmp/"fixture"/"RiftPickerTest.apk"))
 adb("shell","appops","set","--uid",pkg,"MANAGE_EXTERNAL_STORAGE","allow")
+# Opening Rift publishes a roots-change notification after permissions are granted.
+print(adb("shell","am","start","-W","-n",pkg+"/.MainActivity"),flush=True)
+time.sleep(2)
 adb("shell","mkdir","-p","/sdcard/Download")
 for name,content in [("RiftSafPublic.txt","user-selected data"),("RiftSafSecret.txt","unselected fixture")]:
     (tmp/name).write_text(content)
