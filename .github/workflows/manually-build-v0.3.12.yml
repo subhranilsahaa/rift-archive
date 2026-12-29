@@ -1,0 +1,87 @@
+name: v0.3.12 SDK-only Android candidate
+on:
+  push:
+    branches: ['test/manual-v0.3.12']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools'
+      - name: SDK and offline Kotlin compiler
+        run: |
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          ./gradlew --version
+          GRADLE_HOME="$(find "$HOME/.gradle/wrapper/dists/gradle-8.9-bin" -type d -name gradle-8.9 -print -quit)"
+          test -n "$GRADLE_HOME"
+          echo "GRADLE_HOME=$GRADLE_HOME" >> "$GITHUB_ENV"
+      - name: Reuse binaries from the last validated build (native source unchanged)
+        run: |
+          git diff --exit-code 7fcf51daa0e6f6eed32722b09d497fc587c0ecbf HEAD -- native scripts/build-native.sh
+          gh run download 52586207756 -n Rift-Archive-debug -D "$RUNNER_TEMP/previous"
+          python3 - <<'PY'
+          import pathlib,zipfile,os
+          p=next(pathlib.Path(os.environ['RUNNER_TEMP'],'previous').rglob('*.apk'))
+          with zipfile.ZipFile(p) as z:
+              for abi in ('arm64-v8a','x86_64'):
+                  target=pathlib.Path('app/src/main/jniLibs',abi,'librift_core.so')
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(z.read('lib/'+abi+'/librift_core.so'))
+          PY
+      - name: Compile candidate and run JVM regressions
+        run: |
+          bash scripts/build-apk.sh
+          bash scripts/test-recent.sh
+          bash scripts/test-motion.sh
+          bash scripts/test-install.sh
+          bash scripts/test-saf.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rift-Archive-debug
+          path: .manual-build/Rift-Archive-0.3.12.apk
+          if-no-files-found: error
+  runtime:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Rift-Archive-debug
+          path: ${{ runner.temp }}/rift-ci
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools'
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -e /dev/kvm
+      - name: Test Android Recents and archive creation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: python3 device-tests/recents-runtime.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recents-runtime-results
+          path: ${{ runner.temp }}/recents-results
