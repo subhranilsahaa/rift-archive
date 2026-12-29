@@ -33,6 +33,8 @@ internal class RiftMotion(context:Context){
         view==null||!view.isAttachedToWindow||view.isHardwareAccelerated
     )
 
+    fun gestureLevel(view:View)=level(view)
+
     fun reset(view:View){
         view.animate().cancel()
         view.alpha=1f;view.translationX=0f;view.translationY=0f;view.scaleX=1f;view.scaleY=1f

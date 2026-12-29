@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     private data class Clipboard(val files:List<Item>,val move:Boolean,val elevated:Boolean)
     private val preferences by lazy { getSharedPreferences("rift_settings", MODE_PRIVATE) }
     private val motion by lazy{RiftMotion(this)}
+    private var activityBack:RiftActivityBack?=null
     private var presentedPlace:MotionPlace?=null
     private var actionsKey=""
     private val worker=Executors.newSingleThreadExecutor()
@@ -163,6 +164,8 @@ class MainActivity : Activity() {
         gridMode=preferences.getBoolean("grid",false)
         thumbnailer=PickerThumbnails()
         buildUi()
+        activityBack=RiftActivityBack(window,motion,body,{consumesBack()},{!busy&&consumesBack()}){onBackPressed()}
+        activityBack?.sync()
         if(query.isNotEmpty())search.setText(query)
         requestMaxRefresh()
         shizuku=ShizukuBridge(this) { runOnUiThread {
@@ -201,6 +204,7 @@ class MainActivity : Activity() {
         exportPending?.let{(item,privileged)->out.putBundle("pending_export",Bundle().apply{putString("name",item.name);putString("path",item.path);putLong("size",item.size);putLong("modified",item.modified);putBoolean("elevated",privileged)})}
     }
     override fun onDestroy() {
+        activityBack?.close();activityBack=null
         if(::shizuku.isInitialized)shizuku.close()
         runCatching{NativeCore.execute(request("picker_cancel","session" to recentSession,"generation" to recentGeneration).toString(),false)}
         searchHandler.removeCallbacksAndMessages(null);cancelSearch();searchWorker.shutdownNow();warmWorker.shutdownNow();if(::thumbnailer.isInitialized)thumbnailer.close()
@@ -353,6 +357,7 @@ class MainActivity : Activity() {
     }
     private fun resetSearch(){cancelSearch();if(query.isNotEmpty()){query="";search.setText("")};search.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken,0)}
     private fun updateHeader(){
+        activityBack?.sync()
         if(!::mode.isInitialized||!::shizuku.isInitialized)return
         val a=archive
         mode.text=if(elevated)"Shizuku" else "Local";mode.setTextColor(if(elevated)accent else muted)
@@ -504,6 +509,7 @@ class MainActivity : Activity() {
         renderActions()
     }
     private fun renderActions(){
+        activityBack?.sync()
         if(!::actions.isInitialized)return
         val show=!busy&&!searchBusy&&!pendingSearchResults&&(selected.isNotEmpty()||clipboard!=null||archive!=null)
         if(!show){
@@ -553,6 +559,7 @@ class MainActivity : Activity() {
         val parent=File(current).parent?:root
         if(parent==root || parent.startsWith("$root/"))go(parent) else go(root)
     }
+    private fun consumesBack()=busy||query.isNotBlank()||selected.isNotEmpty()||archive!=null||category.isNotEmpty()||recursive||current!=root
     @Deprecated("Deprecated in Java")
     override fun onBackPressed(){
         when{busy->toast("Operation in progress");query.isNotBlank()->{query="";search.setText("");cancelSearch();load()};selected.isNotEmpty()->{selected.clear();renderList()};archive!=null||category.isNotEmpty()||recursive||current!=root->up();else->super.onBackPressed()}
@@ -677,7 +684,7 @@ class MainActivity : Activity() {
         if(isFinishing||isDestroyed)return
         val dialog=Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val panel=column().apply{
+        val panel=RiftActionSheetLayout(this,motion){dialog.dismiss()}.apply{
             background=GradientDrawable().apply{setColor(surface);cornerRadii=floatArrayOf(dp(24).toFloat(),dp(24).toFloat(),dp(24).toFloat(),dp(24).toFloat(),0f,0f,0f,0f)}
             setPadding(dp(16),dp(10),dp(16),dp(12))
         }
@@ -720,6 +727,7 @@ class MainActivity : Activity() {
             }
         }
         val scroll=ScrollView(this).apply{isFillViewport=false;isVerticalScrollBarEnabled=false;addView(content)}
+        panel.scrollingContent=scroll
         panel.addView(scroll,LinearLayout.LayoutParams(-1,-2))
         dialog.setContentView(panel);dialog.window?.apply{
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT));setDimAmount(.42f);addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -728,12 +736,19 @@ class MainActivity : Activity() {
         }
         dialog.show()
         dialog.window?.setLayout(-1,-2)
+        dialog.window?.let{w->
+            val back=RiftBackCallback(w,started={panel.predictiveStarted()},
+                progressed={p,_->panel.predictiveProgress(p)},cancelled={panel.predictiveCancelled()},
+                invoked={panel.predictiveInvoked()})
+            dialog.setOnDismissListener{back.close()}
+            back.setEnabled(true)
+        }
         // Keep the header fixed, scroll actions in small/landscape windows.
         panel.post{
             val maxHeight=(resources.displayMetrics.heightPixels*.80f).toInt()
             val room=(maxHeight-header.height-dp(42)).coerceAtLeast(dp(96))
             if(scroll.height>room){scroll.layoutParams=LinearLayout.LayoutParams(-1,room)}
-            motion.enter(panel,yDp=26f,duration=175L,alpha=.88f)
+            panel.enterWhenReady()
         }
     }
     private fun copyItems(files:List<Item>,move:Boolean){

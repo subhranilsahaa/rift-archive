@@ -79,6 +79,7 @@ class PickerActivity:Activity(){
     private val chosen=LinkedHashMap<String,Entry>()
     private val thumbnails=PickerThumbnails()
     private val motion by lazy{RiftMotion(this)}
+    private var activityBack:RiftActivityBack?=null
     private var presentedPlace:MotionPlace?=null
     private val reader=Executors.newSingleThreadExecutor()
     private val warmer=Executors.newSingleThreadExecutor()
@@ -155,7 +156,10 @@ class PickerActivity:Activity(){
                 if(treeStack.isNotEmpty()){tree=Tree(uri,DocumentsContract.getTreeDocumentId(uri),treeStack.first().second);recent=false}
             }
         }
-        buildUi();previousGranted=hasStorage();reload();warmIndex();requestFastDisplay(window,list)
+        buildUi()
+        activityBack=RiftActivityBack(window,motion,rootView,{consumesBack()},{!finishingSelection&&(lastQuery.isNotEmpty()||hasParentBack())}){onBackPressed()}
+        activityBack?.sync()
+        previousGranted=hasStorage();reload();warmIndex();requestFastDisplay(window,list)
     }
     override fun onResume(){
         super.onResume();if(!::list.isInitialized)return;requestFastDisplay(window,list)
@@ -174,7 +178,7 @@ class PickerActivity:Activity(){
         val a=JSONArray();chosen.values.forEach{e->a.put(JSONObject().put("name",e.name).put("path",e.id).put("root",e.root).put("mime",e.mime).put("directory",e.dir).put("size",e.size).put("modified",e.modified).put("added",e.added).put("remote",e.remote))};out.putString("selected",a.toString())
         tree?.let{t->out.putString("tree",t.uri.toString());out.putString("tree_stack",JSONArray(treeStack.map{JSONArray(listOf(it.first,it.second))}).toString())}
     }
-    override fun onDestroy(){handler.removeCallbacksAndMessages(null);cancelWork();reader.shutdownNow();warmer.shutdownNow();thumbnails.close();super.onDestroy()}
+    override fun onDestroy(){activityBack?.close();activityBack=null;handler.removeCallbacksAndMessages(null);cancelWork();reader.shutdownNow();warmer.shutdownNow();thumbnails.close();super.onDestroy()}
     private fun cancelWork(){
         handler.removeCallbacks(indexPoll);indexing=false;scanned=0
         signal?.cancel();signal=null;job?.cancel(true);job=null
@@ -285,6 +289,7 @@ class PickerActivity:Activity(){
         refreshFooter()
     }
     private fun refreshFooter(){
+        activityBack?.sync()
         if(!::choose.isInitialized)return
         motion.show(confirmBar,foldersOnly||chosen.isNotEmpty())
         choose.text=if(foldersOnly)"Use this folder" else if(chosen.isEmpty())"Open" else "Open (${chosen.size})"
@@ -442,11 +447,13 @@ class PickerActivity:Activity(){
         if(recent||category.isNotEmpty()){navigate(root);return}
         if(current!=root)navigate(File(current).parent?:root)else locations()
     }
+    private fun hasParentBack()=tree!=null&&treeStack.size>1||tree==null&&!recent&&current!=root
+    private fun consumesBack()=finishingSelection||lastQuery.isNotEmpty()||hasParentBack()||chosen.isNotEmpty()
     @Deprecated("Deprecated in Java")
     override fun onBackPressed(){
         if(finishingSelection)return
         if(lastQuery.isNotEmpty()){clearSearch();reload();return}
-        if(tree!=null&&treeStack.size>1||tree==null&&!recent&&current!=root){up();return}
+        if(hasParentBack()){up();return}
         if(chosen.isNotEmpty()){AlertDialog.Builder(this).setTitle("Discard selection?").setPositiveButton("Discard"){_,_->finish()}.setNegativeButton("Keep selecting",null).show()}
         else finish()
     }

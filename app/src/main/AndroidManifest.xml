@@ -5,7 +5,7 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
     <queries><package android:name="moe.shizuku.privileged.api"/></queries>
     <application android:label="Rift Archive" android:icon="@drawable/ic_rift"
-        android:theme="@style/AppTheme" android:allowBackup="false"
+        android:theme="@style/AppTheme" android:allowBackup="false" android:enableOnBackInvokedCallback="true"
         android:requestLegacyExternalStorage="true" android:extractNativeLibs="true">
         <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true"/>
         <provider android:name="rikka.shizuku.ShizukuProvider"

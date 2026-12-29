@@ -27,5 +27,21 @@ fun main(){
     check(MotionPolicy.direction("/storage/one2","/storage/one")==1)
     check(MotionPolicy.direction("/folder","/folder")==1)
     check(MotionPolicy.direction("/folder","/")==-1)
-    println("Passed $checks motion policy combinations + 10 duration/navigation assertions.")
+    // Swipe policy: taps, horizontal/upward drags and weak short flicks must
+    // not close a sheet. A deliberate downward drag or fling does.
+    check(!SheetDragPolicy.starts(0f,7f,8f))
+    check(!SheetDragPolicy.starts(20f,10f,8f))
+    check(!SheetDragPolicy.starts(0f,-20f,8f))
+    check(SheetDragPolicy.starts(4f,18f,8f))
+    check(SheetDragPolicy.rejects(20f,3f,8f))
+    check(SheetDragPolicy.rejects(0f,-12f,8f))
+    check(!SheetDragPolicy.rejects(4f,18f,8f))
+    check(!SheetDragPolicy.commits(20f,0f,500f,1f))
+    check(!SheetDragPolicy.commits(23f,1200f,500f,1f))
+    check(!SheetDragPolicy.commits(40f,800f,500f,1f))
+    check(!SheetDragPolicy.commits(40f,-1200f,500f,1f))
+    check(SheetDragPolicy.commits(40f,1000f,500f,1f))
+    check(SheetDragPolicy.commits(120f,0f,500f,1f))
+    check(SheetDragPolicy.commits(240f,0f,1000f,2f))
+    println("Passed $checks motion policy combinations + 10 duration/navigation + 14 gesture assertions.")
 }
