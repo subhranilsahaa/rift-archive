@@ -19,37 +19,61 @@ import java.util.UUID
  */
 class HandoffProvider : ContentProvider() {
     companion object {
-        fun uriFor(context: Context, file: File): Uri {
-            val token = UUID.randomUUID().toString()
-            val prefs = context.getSharedPreferences("rift_handoffs", Context.MODE_PRIVATE)
-            val now = System.currentTimeMillis()
-            val editor = prefs.edit()
-            prefs.all.forEach { (key, value) ->
-                val stamp = (value as? String)?.substringBefore('|')?.toLongOrNull() ?: 0
-                if (now - stamp > 24 * 60 * 60 * 1000L) editor.remove(key)
+        fun uriFor(context: Context, file: File): Uri=urisFor(context,listOf(file)).first()
+        @Synchronized
+        fun urisFor(context:Context,files:List<File>,mimeHints:List<String> = emptyList()):List<Uri>{
+            require(files.isNotEmpty()&&files.size<=PickerContract.MAX_SELECTION)
+            val now=System.currentTimeMillis()
+            val prefs=context.getSharedPreferences("rift_handoffs",Context.MODE_PRIVATE)
+            val editor=prefs.edit()
+            prefs.all.forEach { (key,value)->
+                val stamp=(value as? String)?.substringBefore('|')?.toLongOrNull()?:0
+                if(now-stamp>24*60*60*1000L)editor.remove(key)
             }
-            editor.putString(token, "$now|${file.absolutePath}").apply()
-            return Uri.Builder().scheme("content").authority("${context.packageName}.files").appendPath(token).build()
+            val result=files.mapIndexed{index,file->
+                val canonical=response(NativeCore.execute(request("open","path" to file.absolutePath).toString(),false)).getString("path")
+                // New records encode names losslessly, including pipe characters.
+                val token=UUID.randomUUID().toString()
+                val mime=mimeHints.getOrNull(index)?:PickerContract.localMime(file.name)
+                val stat=android.system.Os.stat(canonical)
+                val record=org.json.JSONObject().put("path",canonical).put("mime",mime).put("size",File(canonical).length()).put("modified",File(canonical).lastModified()).put("device",stat.st_dev).put("inode",stat.st_ino)
+                editor.putString(token,"$now|"+record.toString())
+                Uri.Builder().scheme("content").authority("${context.packageName}.files").appendPath(token).build()
+            }
+            if(!editor.commit())throw java.io.IOException("Unable to prepare file access")
+            return result
         }
+
     }
     override fun onCreate() = true
-    private fun file(uri: Uri): File {
-        val token = uri.pathSegments.singleOrNull() ?: throw FileNotFoundException("Invalid file token")
-        val value = context!!.getSharedPreferences("rift_handoffs", Context.MODE_PRIVATE)
-            .getString(token, null) ?: throw FileNotFoundException("Expired or unknown file token")
-        val timestamp = value.substringBefore('|').toLongOrNull() ?: 0
-        if (System.currentTimeMillis() - timestamp > 24 * 60 * 60 * 1000L) throw FileNotFoundException("Expired file token")
-        val path = value.substringAfter('|')
-        return File(response(NativeCore.execute(request("open", "path" to path).toString(), false)).getString("path"))
+    private data class Record(val file:File,val mime:String,val device:Long?,val inode:Long?)
+    private fun record(uri:Uri):Record{
+        val token=uri.pathSegments.singleOrNull()?:throw FileNotFoundException("Invalid file token")
+        val value=context!!.getSharedPreferences("rift_handoffs",Context.MODE_PRIVATE)
+            .getString(token,null)?:throw FileNotFoundException("Expired or unknown file token")
+        val timestamp=value.substringBefore('|').toLongOrNull()?:0
+        if(System.currentTimeMillis()-timestamp>24*60*60*1000L)throw FileNotFoundException("Expired file token")
+        val payload=value.substringAfter('|')
+        val json=runCatching{org.json.JSONObject(payload)}.getOrNull()
+        val path=json?.getString("path")?:payload // compatibility with v0.1/v0.2
+        val actual=response(NativeCore.execute(request("open","path" to path).toString(),false)).getString("path")
+        if(actual!=path)throw FileNotFoundException("File location changed")
+        val file=File(actual)
+        if(json!=null&&(file.length()!=json.optLong("size")||file.lastModified()!=json.optLong("modified")))throw FileNotFoundException("File changed; select it again")
+        return Record(file,json?.optString("mime")?.takeIf{it.isNotBlank()}?:PickerContract.localMime(file.name),json?.takeIf{it.has("device")}?.getLong("device"),json?.takeIf{it.has("inode")}?.getLong("inode"))
     }
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        if (mode != "r") throw FileNotFoundException("Read-only")
-        return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+    private fun file(uri:Uri)=record(uri).file
+    override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor{
+        if(mode!="r")throw FileNotFoundException("Read-only")
+        val r=record(uri)
+        val fd=ParcelFileDescriptor.adoptFd(NativeCore.openReadFd(r.file.absolutePath))
+        try{
+            val stat=android.system.Os.fstat(fd.fileDescriptor)
+            if(r.device!=null&&(stat.st_dev!=r.device||stat.st_ino!=r.inode))throw FileNotFoundException("File identity changed; select it again")
+            return fd
+        }catch(e:Exception){fd.close();throw e}
     }
-    override fun getType(uri: Uri): String {
-        val ext = file(uri).extension.lowercase(java.util.Locale.ROOT)
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
-    }
+    override fun getType(uri:Uri)=record(uri).mime
     override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor {
         val f = file(uri)
         val cols = projection?.map{it}?.toTypedArray() ?: arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE)

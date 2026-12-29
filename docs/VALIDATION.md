@@ -33,3 +33,8 @@
 - Eight integration test functions (including optional fixture functions) cover existing operations plus category search, split/join, UTF-8 edit/stale-write rejection, virtual archive folders, selective extraction, and password-protected ZIP/7z editing with original backup.
 - New native list/grid and maximum-refresh window/view requests compile against SDK 35. On-device frame pacing, visual layout and Shizuku authorization remain unverified.
 - Host directory-list microbenchmark and methodology in [PERFORMANCE.md](PERFORMANCE.md); not a real Android comparison.
+
+## v0.3.0 update
+- 12 passing native tests (11 integration tests, 1 unit test), with the supplied APK and upstream RAR fixtures enabled. Added tested MIME/selection/snapshot behavior, recursive indexed search and refresh after mutations, recently added timestamp overrides, folder-only selection, out-of-scope and symlink rejection, and component-by-component read-only descriptor opening.
+- Picker and search benchmarks in [PERFORMANCE.md](PERFORMANCE.md). Native directory and search response sizes are bounded; large directory pages do not rescan storage.
+- Android Kotlin/AIDL/resources compile and signed development APK is built for ARM64 and x86_64. See [PICKER_VALIDATION.md](PICKER_VALIDATION.md) for the independent caller smoke-test source and acceptance checklist. No Android device was attached, so runtime UI behavior, grant propagation, cloud/provider flows and frame pacing remain unverified.

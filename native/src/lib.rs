@@ -1,6 +1,8 @@
 //! Original file engine. Android UI and Binder only send typed JSON requests.
 use serde_json::{json, Value};
 mod advanced;
+mod picker;
+mod search_index;
 use std::{
     collections::HashSet,
     fs::{self, File, Metadata, OpenOptions},
@@ -82,6 +84,7 @@ fn info(p: &Path, m: &Metadata) -> Value {
 }
 // Keep rows as compact typed data through sorting. Construct JSON only for the
 // requested page, avoiding thousands of maps/strings that never cross JNI.
+#[derive(Clone)]
 struct FileRow {
     path:PathBuf,
     name:String,
@@ -90,21 +93,26 @@ struct FileRow {
     link:bool,
     size:u64,
     modified:u64,
+    added:u64,
 }
 impl FileRow {
     fn from_metadata(path:PathBuf,name:String,m:&Metadata)->Self {
         let sort_name=name.to_lowercase();
-        Self{path,name,sort_name,directory:m.is_dir(),link:m.file_type().is_symlink(),size:m.len(),
-            modified:m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_secs()).unwrap_or(0)}
+        let modified=m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_secs()).unwrap_or(0);
+        Self{path,name,sort_name,directory:m.is_dir(),link:m.file_type().is_symlink(),size:m.len(),modified,added:modified}
+    }
+    fn with_added(mut self,m:&Metadata)->Self {
+        self.added=m.created().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_secs()).unwrap_or(self.modified);
+        self
     }
     fn into_json(self)->Value {
-        json!({"name":self.name,"path":self.path.to_string_lossy(),"directory":self.directory,"link":self.link,"size":self.size,"modified":self.modified})
+        json!({"name":self.name,"path":self.path.to_string_lossy(),"directory":self.directory,"link":self.link,"size":self.size,"modified":self.modified,"added":self.added})
     }
 }
 fn file_page(mut rows:Vec<FileRow>,v:&Value)->Value {
     let order=optional(v,"sort");
     rows.sort_unstable_by(|a,b|b.directory.cmp(&a.directory)
-        .then_with(||match order{"size"=>b.size.cmp(&a.size),"date"=>b.modified.cmp(&a.modified),_=>std::cmp::Ordering::Equal})
+        .then_with(||match order{"size"=>b.size.cmp(&a.size),"date"=>b.modified.cmp(&a.modified),"recent"=>b.added.cmp(&a.added),_=>std::cmp::Ordering::Equal})
         .then_with(||a.sort_name.cmp(&b.sort_name)).then_with(||a.path.cmp(&b.path)));
     let total=rows.len();let offset=(v["offset"].as_u64().unwrap_or(0) as usize).min(total);
     json!({"items":rows.into_iter().skip(offset).take(PAGE).map(FileRow::into_json).collect::<Vec<_>>(),"total":total})
@@ -435,6 +443,9 @@ fn create_archive(dst:&Path,src:&[PathBuf],password:&str,level:i64)->Result<()> 
 }
 fn execute(v:&Value,elevated:bool)->Result<Value> {
     match string(v,"op")? {
+        "index_warm"=>search_index::warm(v,elevated),
+        "index_invalidate"=>{search_index::invalidate();Ok(json!({}))},
+        "picker_begin"|"picker_page"|"picker_cancel"|"picker_validate"=>picker::dispatch(v,elevated),
         "search_tree"=>advanced::search_tree(v,elevated),
         "archive_browse"=>advanced::browse(v,elevated),
         "archive_edit"=>advanced::edit(v,elevated),
@@ -507,7 +518,13 @@ fn execute(v:&Value,elevated:bool)->Result<Value> {
     }
 }
 pub fn dispatch(request:&str,elevated:bool)->String {
-    let result=std::panic::catch_unwind(|| -> Result<Value> {execute(&serde_json::from_str(request)?,elevated)});
+    let result=std::panic::catch_unwind(|| -> Result<Value> {
+        let v:Value=serde_json::from_str(request)?;
+        let op=optional(&v,"op");
+        let result=execute(&v,elevated);
+        if matches!(op,"mkdir"|"touch"|"rename"|"delete"|"copy"|"move"|"archive_create"|"archive_extract"|"archive_edit"|"split"|"join"|"write_text"){search_index::invalidate();}
+        result
+    });
     match result {
         Ok(Ok(v))=>json!({"ok":true,"data":v}).to_string(),
         Ok(Err(e))=>json!({"ok":false,"error":e.to_string()}).to_string(),
@@ -543,4 +560,63 @@ pub extern "system" fn Java_dev_rift_archive_NativeCore_stageFile(
     })();
     let value=match result{Ok(v)=>json!({"ok":true,"data":v}),Err(e)=>json!({"ok":false,"error":e.to_string()})};
     env.new_string(value.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_rift_archive_NativeCore_copyFd(
+    env:jni::JNIEnv, _class:jni::objects::JClass, source:jni::sys::jint, destination:jni::sys::jint
+)->jni::sys::jstring {
+    use std::os::fd::FromRawFd;
+    // Both descriptor owners are transferred by detachFd; close even on error.
+    let mut input=unsafe{File::from_raw_fd(source)};
+    let mut output=unsafe{File::from_raw_fd(destination)};
+    let value=match io::copy(&mut input,&mut output).and_then(|n|{output.flush()?;Ok(n)}){
+        Ok(n)=>json!({"ok":true,"data":{"bytes":n}}),Err(e)=>json!({"ok":false,"error":e.to_string()})
+    };
+    env.new_string(value.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Open only regular files, starting at /, without following a single symlink
+/// component. Anchored openat descriptors close the pathname-check/open race.
+#[cfg(any(target_os="android",all(test,target_os="linux")))]
+fn open_regular_nofollow(path:&Path)->Result<File>{
+    use std::{ffi::CString,os::fd::{AsRawFd,FromRawFd},os::unix::ffi::OsStrExt};
+    if !path.is_absolute(){return Err(invalid("Expected absolute file path"));}
+    let components:Vec<_>=path.components().collect();
+    if components.len()<2||components[0]!=Component::RootDir{return Err(invalid("Invalid file path"));}
+    let fd=unsafe{libc::open(c"/".as_ptr(),libc::O_PATH|libc::O_DIRECTORY|libc::O_CLOEXEC)};
+    if fd<0{return Err(io::Error::last_os_error().into());}
+    let mut dir=unsafe{File::from_raw_fd(fd)};
+    for (i,c) in components.iter().enumerate().skip(1){
+        let Component::Normal(name)=c else{return Err(invalid("Unsafe file path"));};
+        let name=CString::new(name.as_bytes())?;
+        let last=i==components.len()-1;
+        let flags=if last{libc::O_RDONLY|libc::O_NONBLOCK|libc::O_NOFOLLOW|libc::O_CLOEXEC}else{libc::O_PATH|libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC};
+        let fd=unsafe{libc::openat(dir.as_raw_fd(),name.as_ptr(),flags)};
+        if fd<0{return Err(io::Error::last_os_error().into());}
+        dir=unsafe{File::from_raw_fd(fd)};
+    }
+    if !dir.metadata()?.is_file(){return Err(invalid("Expected a regular file"));}
+    Ok(dir)
+}
+#[cfg(target_os="android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_rift_archive_NativeCore_openReadFd(
+    mut env:jni::JNIEnv, _class:jni::objects::JClass, path:jni::objects::JString
+)->jni::sys::jint{
+    use std::os::fd::IntoRawFd;
+    let result=(||->Result<File>{let path=String::from(env.get_string(&path)?);open_regular_nofollow(Path::new(&path))})();
+    match result{Ok(f)=>f.into_raw_fd(),Err(e)=>{let _=env.throw_new("java/io/IOException",e.to_string());-1}}
+}
+#[cfg(all(test,target_os="linux"))]
+mod secure_open_tests{
+    use super::*;
+    #[test]
+    fn rejects_link_components(){
+        let dir=tempfile::tempdir().unwrap();let p=dir.path();fs::create_dir(p.join("real")).unwrap();fs::write(p.join("real/data"),b"ok").unwrap();
+        std::os::unix::fs::symlink(p.join("real"),p.join("alias")).unwrap();
+        std::os::unix::fs::symlink(p.join("real/data"),p.join("link")).unwrap();
+        assert!(open_regular_nofollow(&p.join("real/data")).is_ok());assert!(open_regular_nofollow(&p.join("alias/data")).is_err());assert!(open_regular_nofollow(&p.join("link")).is_err());
+    }
 }

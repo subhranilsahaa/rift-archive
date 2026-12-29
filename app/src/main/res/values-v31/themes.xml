@@ -1,0 +1,11 @@
+<resources>
+    <style name="AppThemeMonetLight" parent="AppTheme">
+        <item name="android:colorAccent">@android:color/system_accent1_600</item>
+    </style>
+    <style name="AppThemeMonetDark" parent="AppThemeDark">
+        <item name="android:colorAccent">@android:color/system_accent1_200</item>
+    </style>
+    <style name="AppThemeMonetAmoled" parent="AppThemeAmoled">
+        <item name="android:colorAccent">@android:color/system_accent1_200</item>
+    </style>
+</resources>

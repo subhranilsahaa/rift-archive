@@ -20,14 +20,14 @@ class PrivilegedFileService(context: Context) : IFileService.Stub() {
         authorize()
         // Never allow parsing an untrusted archive under shell/root. Use local mode
         // or stage a read-only file descriptor in the ordinary app process.
-        if (JSONObject(request).optString("op").startsWith("archive_"))
+        if (JSONObject(request).optString("op").let{it.startsWith("archive_")||it.startsWith("picker_")})
             return """{"ok":false,"error":"Archive processing must run in the unprivileged app process."}"""
         return NativeCore.execute(request, true)
     }
     override fun openFile(path: String): ParcelFileDescriptor {
         authorize()
         val data = response(NativeCore.execute(request("open", "path" to path).toString(), true))
-        return ParcelFileDescriptor.open(File(data.getString("path")), ParcelFileDescriptor.MODE_READ_ONLY)
+        return ParcelFileDescriptor.adoptFd(NativeCore.openReadFd(data.getString("path")))
     }
     override fun destroy() {
         val caller = Binder.getCallingUid()

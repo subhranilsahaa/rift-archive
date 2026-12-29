@@ -48,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.2.0.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.0.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -60,3 +60,6 @@ Optional env vars `RIFT_RAR_FIXTURE` and `RIFT_APK_FIXTURE` point to an existing
 
 ## Known limitations
 Preview build, not full ZArchiver parity. Archive editing supports ZIP and 7z by rebuilding rather than modifying compressed streams; backup space is required and archive metadata/compression settings may change. RAR and APK/JAR are read-only as archives. Raw split volumes are not native multi-disk ZIP/RAR or multipart 7z; joining validates contiguous present parts but cannot detect an absent final part without an external manifest. No EGG, APK bundle installer, USB/SAF tree browsing or resumable/background jobs yet. General media viewing uses Android apps; text editing is limited to 256 KiB UTF-8. Shizuku requires authorization and OEM access may vary; edits to privileged archives must be made on a local copy. Deleted files are not sent to a trash bin. Batch operations can partially complete. Long operations do not have cancellation or detailed progress. Recursive search stops at 50,000 visited entries. Test on disposable files; no real-device Shizuku or frame pacing measurements have been completed. Not audited against adversarial concurrent filesystem changes under elevated permissions.
+
+## v0.3.0 picker and search
+A dedicated Android GET_CONTENT activity provides single/multiple selection, MIME filtering, list/grid, thumbnail previews, locations, bookmarks, recent files, and fast device-wide indexed filename search. Internal folder selection and import/export workflows are wired into the file manager. Cloud files use Android-authorized provider URIs (Google Drive where available); connected provider trees can be browsed directly if supported. Other apps' system-managed OPEN_DOCUMENT picker is not replaceable by a normal application. AMOLED black and optional wallpaper-based Monet theme settings apply to both screens. See [picker validation and device smoke test](docs/PICKER_VALIDATION.md).

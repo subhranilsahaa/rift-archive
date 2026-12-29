@@ -141,3 +141,63 @@ fn categories_split_join_and_text(){
     fails(json!({"op":"write_text","path":file,"text":"wrong","original":"stale"}));
     assert_eq!(fs::read(file).unwrap(),b"updated");
 }
+static PICKER_TEST_MUTEX:std::sync::Mutex<()>=std::sync::Mutex::new(());
+#[test]
+fn picker_snapshot_mime_page_and_cancel(){
+    let _guard=PICKER_TEST_MUTEX.lock().unwrap();
+    let dir=tempfile::tempdir().unwrap();let p=dir.path().canonicalize().unwrap();
+    for n in 0..600{fs::write(p.join(format!("image-{n:04}.jpg")),b"x").unwrap();}
+    fs::write(p.join("notes.pdf"),b"x").unwrap();
+    fs::write(p.join(".hidden.jpg"),b"x").unwrap();
+    fs::create_dir(p.join("a-folder")).unwrap();
+    fs::write(p.join("a-folder/inside.jpg"),b"x").unwrap();
+    #[cfg(unix)]std::os::unix::fs::symlink(p.join("notes.pdf"),p.join("alias.jpg")).unwrap();
+    let id="picker-test-snapshot";
+    let req=json!({"op":"picker_begin","session":id,"generation":1,"root":p,"path":p,"mime_types":["image/*"]});
+    let first=call(req.clone());assert_eq!(first["total"],601);assert_eq!(first["items"].as_array().unwrap().len(),256);
+    assert_eq!(first["items"][0]["name"],"a-folder");
+    fs::write(p.join("image-0000-new.jpg"),b"x").unwrap();
+    let second=call(json!({"op":"picker_page","session":id,"generation":1,"offset":256}));
+    assert_eq!(second["total"],601);assert_eq!(second["items"][0]["name"],"image-0255.jpg");
+    let mut recursive=req.clone();recursive["generation"]=json!(2);recursive["recursive"]=json!(true);
+    let fresh=call(recursive);assert_eq!(fresh["total"],602);
+    fails(json!({"op":"picker_page","session":id,"generation":1,"offset":256}));
+    fails(json!({"op":"picker_validate","root":p,"path":p.join("notes.pdf"),"mime_types":["image/*"]}));
+    #[cfg(unix)]fails(json!({"op":"picker_validate","root":p,"path":p.join("alias.jpg"),"mime_types":["image/*"]}));
+    let selected=call(json!({"op":"picker_validate","root":p,"path":p.join("image-0000.jpg"),"mime_types":["image/jpeg"]}));
+    assert_eq!(selected["mime"],"image/jpeg");
+    call(json!({"op":"picker_cancel","session":id,"generation":2}));
+    fails(json!({"op":"picker_page","session":id,"generation":2,"offset":256}));
+    fails(json!({"op":"picker_begin","session":"outside","generation":1,"root":p,"path":p.parent().unwrap(),"mime_types":["*/*"]}));
+}
+#[test]
+fn picker_recents_all_formats_folders_and_mime_aliases(){
+    let _guard=PICKER_TEST_MUTEX.lock().unwrap();
+    let dir=tempfile::tempdir().unwrap();let p=dir.path().canonicalize().unwrap();
+    let a=p.join("one");let b=p.join("two");fs::create_dir(&a).unwrap();fs::create_dir(&b).unwrap();
+    let custom=a.join("random.unknown");let pdf=b.join("a.pdf");let zip=b.join("b.zip");
+    fs::write(&custom,b"x").unwrap();fs::write(&pdf,b"x").unwrap();fs::write(&zip,b"x").unwrap();
+    let mut dates=serde_json::Map::new();dates.insert(custom.to_str().unwrap().into(),json!(4_000_000_000_u64));
+    let req=json!({"op":"picker_begin","session":"picker-test-recent","generation":1,"root":a,"path":a,"roots":[a,b],"mime_types":["*/*"],"recursive":true,"category":"recent","sort":"recent","descending":true,"added_dates":dates});
+    let data=call(req);assert_eq!(data["total"],3);assert_eq!(data["items"][0]["name"],"random.unknown");
+    let aliases=call(json!({"op":"picker_begin","session":"picker-test-alias","generation":1,"root":b,"path":b,"mime_types":["application/x-zip-compressed"]}));
+    assert_eq!(aliases["total"],1);assert_eq!(aliases["items"][0]["name"],"b.zip");
+    let folders=call(json!({"op":"picker_begin","session":"picker-test-folders","generation":1,"root":p,"path":p,"folders_only":true,"mime_types":["*/*"]}));assert_eq!(folders["total"],2);
+    call(json!({"op":"picker_validate","root":p,"path":a,"folders_only":true}));
+    for id in ["picker-test-recent","picker-test-alias","picker-test-folders"]{call(json!({"op":"picker_cancel","session":id,"generation":1}));}
+}
+#[test]
+fn indexed_global_search_matches_nested_and_refreshes(){
+    let _guard=PICKER_TEST_MUTEX.lock().unwrap();
+    let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();
+    let sub=root.join("Download");fs::create_dir(&sub).unwrap();fs::create_dir(sub.join("Madan folder")).unwrap();
+    fs::write(sub.join("Madan Mitra.json"),b"x").unwrap();fs::write(root.join("unrelated.txt"),b"z").unwrap();
+    fs::create_dir(root.join(".hidden")).unwrap();fs::write(root.join(".hidden/madan.txt"),b"x").unwrap();
+    let req=json!({"op":"picker_begin","root":root,"path":root,"index_roots":[root],"session":"index-test","generation":1,"indexed":true,"scope_all":true,"recursive":true,"include_dirs":true,"query":"madan","mime_types":["*/*"]});
+    let first=call(req.clone());assert_eq!(first["total"],2);
+    let mut case=req.clone();case["generation"]=json!(2);case["query"]=json!("MADAN");assert_eq!(call(case)["total"],2);
+    call(json!({"op":"touch","path":sub,"name":"madan-new.pdf"}));
+    let mut next=req.clone();next["generation"]=json!(3);assert_eq!(call(next)["total"],3);
+    let mut hidden=req.clone();hidden["generation"]=json!(4);hidden["hidden"]=json!(true);assert_eq!(call(hidden)["total"],4);
+    call(json!({"op":"picker_cancel","session":"index-test","generation":4}));
+}

@@ -44,6 +44,20 @@ class MainActivity : Activity() {
     private data class Clipboard(val files:List<Item>,val move:Boolean,val elevated:Boolean)
     private val preferences by lazy { getSharedPreferences("rift_settings", MODE_PRIVATE) }
     private val worker=Executors.newSingleThreadExecutor()
+    private val searchWorker=Executors.newSingleThreadExecutor()
+    private val warmWorker=Executors.newSingleThreadExecutor()
+    private var searchJob:java.util.concurrent.Future<*>?=null
+    private val searchSerial=java.util.concurrent.atomic.AtomicLong(0)
+    private val searchSession=UUID.randomUUID().toString()
+    private var searchBusy=false
+    private var searchAll=true
+    private var searchOffset=0
+    private var searchTotal=0
+    private var pausedAt=0L
+    private lateinit var breadcrumbBar:LinearLayout
+    private lateinit var scopeButton:TextView
+    private lateinit var fab:TextView
+    private lateinit var thumbnailer:PickerThumbnails
     private lateinit var shizuku:ShizukuBridge
     private var elevated=false
     private var requestedShizuku=false
@@ -81,6 +95,12 @@ class MainActivity : Activity() {
     private lateinit var search:EditText
     private lateinit var progress:ProgressBar
     private var dark=false
+    private var onAccent=Color.WHITE
+    private var folderTarget:EditText?=null
+    private var exportPending:Pair<Item,Boolean>?=null
+    private var importPending:Pair<String,Boolean>?=null
+    private val recentSession=UUID.randomUUID().toString()
+    private var recentGeneration=0L
     private var bg=0; private var surface=0; private var ink=0; private var muted=0; private var line=0; private var accent=0; private var accentSoft=0
 
     private fun dp(n:Int)=(n*resources.displayMetrics.density+0.5f).toInt()
@@ -96,9 +116,9 @@ class MainActivity : Activity() {
     private fun row()=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
     private fun column()=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
     private fun space(h:Int)=View(this).apply { layoutParams=LinearLayout.LayoutParams(-1,dp(h)) }
-    private fun button(label:String,main:Boolean=false,click:()->Unit):TextView = text(label,13f,if(main)Color.WHITE else ink,true).apply {
+    private fun button(label:String,main:Boolean=false,click:()->Unit):TextView = text(label,13f,if(main)onAccent else ink,true).apply {
         gravity=Gravity.CENTER; minHeight=dp(44); setPadding(dp(12),dp(8),dp(12),dp(8))
-        background=shape(if(main)color("#365CF5") else surface,11,if(main)0 else line)
+        background=shape(if(main)accent else surface,11,if(main)0 else line)
         setOnClickListener { click() }; isClickable=true; isFocusable=true
     }
     private fun appendButton(row:LinearLayout,label:String,main:Boolean=false,click:()->Unit) {
@@ -108,16 +128,22 @@ class MainActivity : Activity() {
         else checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED
     private fun sharedRoot()=Environment.getExternalStorageDirectory().absolutePath
     override fun onCreate(savedInstanceState:Bundle?) {
+        RiftTheme.beforeCreate(this)
         super.onCreate(savedInstanceState)
-        dark=resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES
-        bg=color(if(dark)"#111723" else "#F5F7FC");surface=color(if(dark)"#192232" else "#FFFFFF")
-        ink=color(if(dark)"#F2F5FE" else "#172338");muted=color(if(dark)"#9BA8BE" else "#68758B")
-        line=color(if(dark)"#2C394E" else "#E3E8F1");accent=color(if(dark)"#A1B1FF" else "#365CF5")
-        accentSoft=color(if(dark)"#273657" else "#E8EDFF")
+        val colors=RiftTheme.palette(this);RiftTheme.apply(this,colors)
+        dark=colors.dark;bg=colors.bg;surface=colors.surface;ink=colors.ink;muted=colors.muted;line=colors.line;accent=colors.accent;accentSoft=colors.accentSoft;onAccent=colors.onAccent
         hidden=preferences.getBoolean("hidden",false);sort=preferences.getString("sort","name")?:"name"
         root=if(isGranted())sharedRoot() else filesDir.canonicalPath
         current=root
+        savedInstanceState?.getString("pending_import")?.let{importPending=it to savedInstanceState.getBoolean("pending_import_elevated")}
+        savedInstanceState?.getBundle("pending_export")?.let{b->
+            val path=b.getString("path")?:return@let
+            exportPending=Item(b.getString("name").orEmpty(),path,false,false,b.getLong("size"),b.getLong("modified")) to b.getBoolean("elevated")
+        }
+        savedInstanceState?.getString("local_path")?.takeIf{!savedInstanceState.getBoolean("elevated")&&isGranted()&&it.startsWith(root)&&File(it).isDirectory}?.let{current=it}
+        if(savedInstanceState?.getBoolean("recent")==true&&isGranted()){category="recent";recursive=true}
         gridMode=preferences.getBoolean("grid",false)
+        thumbnailer=PickerThumbnails()
         buildUi()
         requestMaxRefresh()
         shizuku=ShizukuBridge(this) { runOnUiThread {
@@ -125,12 +151,12 @@ class MainActivity : Activity() {
             if(requestedShizuku && shizuku.active) {
                 requestedShizuku=false;elevated=true; root=sharedRoot()
                 if(!current.startsWith(root))current=root
-                selected.clear(); load()
+                selected.clear(); load();warmSearch()
             }
             updateHeader()
         } }
         shizuku.register()
-        load()
+        load();warmSearch()
     }
     override fun onResume() {
         super.onResume()
@@ -138,78 +164,97 @@ class MainActivity : Activity() {
         if(!::shizuku.isInitialized)return
         if(!elevated && isGranted() && root==filesDir.canonicalPath) {root=sharedRoot();current=root;load()}
         updateHeader()
+        if(pausedAt>0&&android.os.SystemClock.elapsedRealtime()-pausedAt>1500&&!busy&&!elevated){
+            runCatching{NativeCore.execute(request("index_invalidate").toString(),false)}
+            if(category=="recent"||query.isNotBlank())load()
+        }
+        warmSearch()
     }
+    override fun onPause(){pausedAt=android.os.SystemClock.elapsedRealtime();super.onPause()}
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
-        if(requestCode==20 && isGranted()){root=sharedRoot();current=root;load()}
+        if(requestCode==20 && isGranted()){root=sharedRoot();current=root;load();warmSearch()}
+    }
+    override fun onSaveInstanceState(out:Bundle){
+        super.onSaveInstanceState(out);out.putString("local_path",current);out.putBoolean("elevated",elevated);out.putBoolean("recent",category=="recent")
+        importPending?.let{out.putString("pending_import",it.first);out.putBoolean("pending_import_elevated",it.second)}
+        exportPending?.let{(item,privileged)->out.putBundle("pending_export",Bundle().apply{putString("name",item.name);putString("path",item.path);putLong("size",item.size);putLong("modified",item.modified);putBoolean("elevated",privileged)})}
     }
     override fun onDestroy() {
         if(::shizuku.isInitialized)shizuku.close()
+        runCatching{NativeCore.execute(request("picker_cancel","session" to recentSession,"generation" to recentGeneration).toString(),false)}
+        cancelSearch();searchWorker.shutdownNow();warmWorker.shutdownNow();if(::thumbnailer.isInitialized)thumbnailer.close()
         worker.shutdown()
         super.onDestroy()
     }
-    @Suppress("DEPRECATION")
-    private fun requestMaxRefresh() {
-        val display=window.decorView.display ?: windowManager.defaultDisplay
-        val currentMode=display.mode
-        val max=display.supportedModes.filter{it.physicalWidth==currentMode.physicalWidth&&it.physicalHeight==currentMode.physicalHeight}.maxByOrNull{it.refreshRate}?:currentMode
-        requestedHz=max.refreshRate
-        val params=window.attributes
-        if(Build.VERSION.SDK_INT>=34){params.preferredDisplayModeId=0;params.preferredRefreshRate=requestedHz}
-        else{params.preferredRefreshRate=0f;params.preferredDisplayModeId=max.modeId}
-        window.attributes=params
-        if(Build.VERSION.SDK_INT>=35 && ::list.isInitialized){
-            list.setRequestedFrameRate(requestedHz)
-        }
-    }
+    private fun requestMaxRefresh(){requestedHz=requestFastDisplay(window,if(::list.isInitialized)list else null)}
     override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);if(hasFocus)requestMaxRefresh()}
-    private fun toolbarIcon(label:String,description:String,click:()->Unit)=text(label,24f,ink,true).apply {
-        gravity=Gravity.CENTER;contentDescription=description;minimumWidth=dp(44);minimumHeight=dp(48)
-        setOnClickListener{click()}
+    private fun toolbarIcon(label:String,description:String,click:()->Unit)=IconText(this).apply {
+        text=label;setTextColor(ink);gravity=Gravity.CENTER;contentDescription=description;minimumWidth=dp(44);minimumHeight=dp(44)
+        setOnClickListener{click()};isFocusable=true
     }
     private fun buildUi(){
         body=column().apply{setBackgroundColor(bg)}
         setContentView(body)
-        val top=row().apply{setBackgroundColor(surface);setPadding(dp(8),dp(4),dp(8),dp(4))}
-        top.addView(toolbarIcon("☰","Navigation drawer"){locations()},LinearLayout.LayoutParams(dp(48),dp(52)))
+        val top=row().apply{setBackgroundColor(surface);setPadding(dp(4),dp(2),dp(4),dp(2))}
+        top.addView(toolbarIcon("☰","Locations"){locations()},LinearLayout.LayoutParams(dp(48),dp(54)))
         titleText=text("Internal storage",20f,ink,true).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
         top.addView(titleText,LinearLayout.LayoutParams(0,-2,1f))
-        layoutButton=toolbarIcon(if(gridMode)"☷" else "▦","Toggle list or grid"){gridMode=!gridMode;preferences.edit().putBoolean("grid",gridMode).apply();layoutButton.text=if(gridMode)"☷" else "▦";buildBrowser();renderList();requestMaxRefresh()}
-        top.addView(layoutButton,LinearLayout.LayoutParams(dp(48),dp(52)))
-        top.addView(toolbarIcon("⋮","More options"){if(archive!=null)archiveTools() else menu()},LinearLayout.LayoutParams(dp(42),dp(52)))
+        layoutButton=toolbarIcon(if(gridMode)"☷" else "▦","Toggle list or grid"){gridMode=!gridMode;preferences.edit().putBoolean("grid",gridMode).apply();layoutButton.text=if(gridMode)"☷" else "▦";val pos=list.firstVisiblePosition;buildBrowser();renderList();list.setSelection(pos);requestMaxRefresh()}
+        top.addView(layoutButton,LinearLayout.LayoutParams(dp(44),dp(54)))
+        top.addView(toolbarIcon("⋮","More options"){if(archive!=null)archiveTools() else menu()},LinearLayout.LayoutParams(dp(44),dp(54)))
         body.addView(top)
-        val navigation=row().apply{setPadding(dp(8),0,dp(8),0);setBackgroundColor(surface)}
-        navigation.addView(toolbarIcon("‹","Parent folder"){up()},LinearLayout.LayoutParams(dp(40),dp(46)))
+        breadcrumbBar=row().apply{setPadding(dp(6),0,dp(8),0);setBackgroundColor(surface)}
+        breadcrumbBar.addView(toolbarIcon("‹","Parent folder"){up()},LinearLayout.LayoutParams(dp(36),dp(36)))
         breadcrumbScroll=HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false}
-        crumbs=row();breadcrumbScroll.addView(crumbs)
-        navigation.addView(breadcrumbScroll,LinearLayout.LayoutParams(0,dp(46),1f))
-        mode=button("Local"){modeDialog()}.apply{minWidth=dp(72);textSize=11f}
-        navigation.addView(mode,LinearLayout.LayoutParams(-2,dp(38)))
-        body.addView(navigation)
+        crumbs=row();breadcrumbScroll.addView(crumbs);breadcrumbBar.addView(breadcrumbScroll,LinearLayout.LayoutParams(0,dp(38),1f));body.addView(breadcrumbBar)
         banner=text("",12f,accent,true).apply{setBackgroundColor(accentSoft);setPadding(dp(16),dp(10),dp(16),dp(10));setOnClickListener{if(!isGranted()&&!elevated)storagePermission() else modeDialog()}}
         body.addView(banner)
-        val searchRow=row().apply{setPadding(dp(12),dp(10),dp(12),dp(6))}
+        val searchRow=row().apply{setPadding(dp(12),dp(8),dp(12),dp(3))}
+        val searchField=row().apply{background=shape(surface,24,line)}
+        searchField.addView(toolbarIcon("⌕","Search files"){search.requestFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT)},LinearLayout.LayoutParams(dp(40),dp(44)))
         search=EditText(this).apply{
-            hint="Search this folder";textSize=14f;isSingleLine=true;setTextColor(ink);setHintTextColor(muted)
-            setPadding(dp(14),dp(6),dp(10),dp(6));background=shape(surface,24,line);inputType=InputType.TYPE_CLASS_TEXT
+            hint="Search all files";textSize=14f;isSingleLine=true;setTextColor(ink);setHintTextColor(muted);setPadding(0,dp(5),dp(4),dp(5));background=null;inputType=InputType.TYPE_CLASS_TEXT
+            imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener{_,_,_->clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken,0);true}
+            setOnFocusChangeListener{_,_->updateFab()}
             addTextChangedListener(object:TextWatcher{
-                private val refresh=Runnable{query=text.toString();selected.clear();load()}
+                private val refresh=Runnable{if(!isDestroyed&&!isFinishing)load()}
                 override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
-                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){removeCallbacks(refresh);postDelayed(refresh,200)}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
+                    removeCallbacks(refresh);val value=s?.toString().orEmpty()
+                    if(query!=value){
+                        query=value;selected.clear();cancelSearch()
+                        if(archive==null&&value.isNotBlank()){items.clear();total=0;error="";searchBusy=true;renderList()}
+                        updateHeader();updateFab()
+                    }
+                    postDelayed(refresh,100)
+                }
                 override fun afterTextChanged(s:Editable?){}
             })
         }
-        searchRow.addView(search,LinearLayout.LayoutParams(0,dp(44),1f).apply{marginEnd=dp(8)})
-        searchRow.addView(button("Sort"){sortDialog()},LinearLayout.LayoutParams(-2,dp(44)))
-        body.addView(searchRow)
-        val meta=row().apply{setPadding(dp(16),dp(3),dp(12),dp(6))}
+        searchField.addView(search,LinearLayout.LayoutParams(0,dp(44),1f))
+        searchField.addView(toolbarIcon("×","Clear search"){if(query.isNotEmpty()){query="";search.setText("");cancelSearch();load()}else search.clearFocus()},LinearLayout.LayoutParams(dp(36),dp(44)))
+        searchRow.addView(searchField,LinearLayout.LayoutParams(-1,dp(44)));body.addView(searchRow)
+        val meta=row().apply{setPadding(dp(16),dp(1),dp(8),dp(3))}
         countText=text("",12f,muted,true);meta.addView(countText,LinearLayout.LayoutParams(0,-2,1f))
-        progress=ProgressBar(this,null,android.R.attr.progressBarStyleSmall).apply{visibility=View.GONE}
-        meta.addView(progress,LinearLayout.LayoutParams(dp(22),dp(22)))
-        meta.addView(toolbarIcon("↻","Refresh"){load()},LinearLayout.LayoutParams(dp(40),dp(34)));body.addView(meta)
+        scopeButton=text("All storage",12f,accent,true).apply{gravity=Gravity.CENTER;setPadding(dp(8),dp(6),dp(8),dp(6));setOnClickListener{searchAll=!searchAll;load()}}
+        meta.addView(scopeButton,LinearLayout.LayoutParams(-2,dp(38)))
+        mode=text("Local",12f,muted,true).apply{gravity=Gravity.CENTER;setPadding(dp(6),0,dp(6),0);setOnClickListener{modeDialog()}}
+        meta.addView(mode,LinearLayout.LayoutParams(-2,dp(38)))
+        progress=ProgressBar(this,null,android.R.attr.progressBarStyleSmall).apply{visibility=View.GONE};meta.addView(progress,LinearLayout.LayoutParams(dp(20),dp(20)))
+        meta.addView(text("Sort",12f,accent,true).apply{gravity=Gravity.CENTER;setPadding(dp(8),0,dp(8),0);setOnClickListener{sortDialog()}},LinearLayout.LayoutParams(-2,dp(38)))
+        meta.addView(toolbarIcon("↻","Refresh"){refreshListing()},LinearLayout.LayoutParams(dp(36),dp(38)));body.addView(meta)
+        actions=row().apply{setBackgroundColor(surface);setPadding(dp(8),dp(2),dp(2),dp(6));visibility=View.GONE}
+        body.addView(actions)
         listHost=FrameLayout(this);body.addView(listHost,LinearLayout.LayoutParams(-1,0,1f));buildBrowser()
-        actions=row().apply{setBackgroundColor(surface);setPadding(dp(8),dp(8),dp(2),dp(8))};body.addView(actions)
         renderActions()
+    }
+    private fun updateFab(){if(!::fab.isInitialized)return;fab.visibility=if(!busy&&!searchBusy&&query.isBlank()&&selected.isEmpty()&&clipboard==null&&archive==null&&category.isEmpty()&&(!::search.isInitialized||!search.hasFocus()))View.VISIBLE else View.GONE}
+    private fun refreshListing(){
+        runCatching{NativeCore.execute(request("index_invalidate").toString(),false)}
+        if(elevated&&::shizuku.isInitialized&&shizuku.active)warmWorker.submit{runCatching{execute(request("index_invalidate"),true)}}
+        load()
     }
     private fun buildBrowser(){
         listHost.removeAllViews()
@@ -220,6 +265,15 @@ class MainActivity : Activity() {
         listHost.addView(list,FrameLayout.LayoutParams(-1,-1))
         emptyView=text("",15f,muted).apply{gravity=Gravity.CENTER;setPadding(dp(24),dp(20),dp(24),dp(20));visibility=View.GONE;setOnClickListener{if(error.isNotBlank())modeDialog()}}
         listHost.addView(emptyView,FrameLayout.LayoutParams(-1,-1))
+        fab=IconText(this).apply{text="+";setTextColor(onAccent);background=shape(accent,18);elevation=dp(3).toFloat();contentDescription="Create file or folder";setOnClickListener{newMenu()}}
+        listHost.addView(fab,FrameLayout.LayoutParams(dp(54),dp(54),Gravity.BOTTOM or Gravity.END).apply{marginEnd=dp(16);bottomMargin=dp(18)})
+        list.setOnScrollListener(object:AbsListView.OnScrollListener{
+            override fun onScrollStateChanged(view:AbsListView?,state:Int){}
+            override fun onScroll(view:AbsListView?,first:Int,visible:Int,n:Int){
+                if(visible>0&&first+visible>=items.size-20&&items.size<total&&!busy&&!searchBusy)list.post{if(items.size<total&&!busy&&!searchBusy)load(true)}
+            }
+        });updateFab()
+
         list.setOnItemClickListener{_,_,position,_->if(position==items.size){load(true)}else items.getOrNull(position)?.let{activate(it)}}
         list.setOnItemLongClickListener{_,_,position,_->items.getOrNull(position)?.let{if(!busy)toggle(it)};true}
     }
@@ -238,13 +292,15 @@ class MainActivity : Activity() {
     }
     private inner class BrowserCell(val grid:Boolean):LinearLayout(this@MainActivity){
         val glyph=FileGlyph(Item("","",false,false,0,0),false)
+        val thumb=ImageView(this@MainActivity).apply{scaleType=ImageView.ScaleType.CENTER_CROP}
+        val media=FrameLayout(this@MainActivity).apply{addView(glyph,FrameLayout.LayoutParams(-1,-1));addView(thumb,FrameLayout.LayoutParams(-1,-1));thumb.visibility=View.GONE}
         val label=text("",14f,ink,true).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END}
         val detail=text("",11f,muted).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END}
         val overflow=toolbarIcon("⋮","Item actions"){}
         init{
             orientation=if(grid)VERTICAL else HORIZONTAL;gravity=if(grid)Gravity.CENTER else Gravity.CENTER_VERTICAL
             setPadding(dp(10),dp(9),dp(8),dp(9));minimumHeight=dp(if(grid)142 else 64)
-            addView(glyph,LayoutParams(dp(if(grid)54 else 42),dp(if(grid)54 else 42)).apply{if(grid)bottomMargin=dp(6) else marginEnd=dp(12)})
+            addView(media,LayoutParams(dp(if(grid)64 else 42),dp(if(grid)64 else 42)).apply{if(grid)bottomMargin=dp(6) else marginEnd=dp(12)})
             val labels=column().apply{addView(label);addView(detail.apply{setPadding(0,dp(4),0,0)})}
             if(grid){label.gravity=Gravity.CENTER;detail.gravity=Gravity.CENTER;addView(labels,LayoutParams(-1,-2))}
             else{addView(labels,LayoutParams(0,-2,1f));addView(overflow,LayoutParams(dp(44),dp(44)));overflow.isFocusable=false}
@@ -253,8 +309,10 @@ class MainActivity : Activity() {
             val chosen=item.path in selected
             background=shape(if(chosen)accentSoft else if(grid)surface else bg,if(grid)14 else 8)
             glyph.item=item;glyph.chosen=chosen;glyph.invalidate()
+            thumb.tag=null;thumb.setImageDrawable(null);thumb.visibility=View.GONE
+            if(!chosen&&!elevated&&archive==null&&!item.directory&&PickerContract.localMime(item.name).startsWith("image/")){thumb.visibility=View.VISIBLE;thumbnailer.bind(thumb,item.path,item.modified,item.size)}
             label.text=item.name
-            detail.text=if(item.link)"Symbolic link" else if(item.directory)"Folder" else size(item.size)+if(recursive||category.isNotEmpty())" · "+File(item.path).parentFile?.name.orEmpty() else " · "+extension(item.name).uppercase(Locale.ROOT).ifEmpty{"File"}
+            detail.text=if(item.link)"Symbolic link" else if(item.directory)"Folder" else size(item.size)+if(query.isNotBlank()||recursive||category.isNotEmpty())" · "+File(item.path).parent.orEmpty().removePrefix(sharedRoot()).ifBlank{"/"} else " · "+extension(item.name).uppercase(Locale.ROOT).ifEmpty{"File"}
             overflow.text=if(chosen)"✓" else "⋮";overflow.contentDescription="Actions for "+item.name
             overflow.setOnClickListener{if(busy)return@setOnClickListener;if(selected.isNotEmpty())toggle(item) else itemMenu(item)}
         }
@@ -274,10 +332,12 @@ class MainActivity : Activity() {
     private fun updateHeader(){
         if(!::mode.isInitialized||!::shizuku.isInitialized)return
         val a=archive
-        mode.text=if(elevated)"Shizuku" else "Local";mode.setTextColor(if(elevated)accent else ink)
-        mode.background=shape(if(elevated)accentSoft else surface,20,line)
+        mode.text=if(elevated)"Shizuku" else "Local";mode.setTextColor(if(elevated)accent else muted)
+        mode.background=null
+        scopeButton.visibility=if(a==null&&query.isNotBlank())View.VISIBLE else View.GONE;scopeButton.text=if(searchAll)"All storage" else "This folder"
+        breadcrumbBar.visibility=if(a!=null||current!=root&&query.isBlank()||category.isNotEmpty()&&query.isBlank())View.VISIBLE else View.GONE
         val rootLabel=if(root==filesDir.canonicalPath)"App files" else if(root==sharedRoot())"Internal storage" else File(root).name
-        titleText.text=if(a!=null)if(a.prefix.isEmpty())a.item.name else a.prefix.substringAfterLast('/') else if(category.isNotEmpty())category.replaceFirstChar{it.uppercase()} else if(current==root)rootLabel else File(current).name
+        titleText.text=if(a==null&&query.isNotBlank())"Search results" else if(a!=null)if(a.prefix.isEmpty())a.item.name else a.prefix.substringAfterLast('/') else if(category=="recent")"Recent files" else if(category.isNotEmpty())category.replaceFirstChar{it.uppercase()} else if(current==root)rootLabel else File(current).name
         crumbs.removeAllViews()
         fun crumb(label:String,click:()->Unit){crumbs.addView(text(label,13f,accent,true).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(9),0,dp(9),0);minHeight=dp(44);setOnClickListener{click()}})}
         fun separator(){crumbs.addView(text("›",17f,muted))}
@@ -290,7 +350,7 @@ class MainActivity : Activity() {
             if(category.isNotEmpty()){separator();crumb(category.replaceFirstChar{it.uppercase()}){load()}}
         }
         breadcrumbScroll.post{breadcrumbScroll.fullScroll(View.FOCUS_RIGHT)}
-        search.hint=if(a!=null)"Search archive folder" else if(recursive||category.isNotEmpty())"Search all matching files" else "Search this folder"
+        search.hint=if(a!=null)"Search archive folder" else if(searchAll)"Search all files" else "Search this folder and subfolders"
         val message=when{elevated&&!shizuku.active->"Shizuku disconnected · tap to reconnect";!elevated&&!isGranted()->"Enable all-files access to browse your device";requestedShizuku->"Shizuku · ${shizuku.status()}";else->""}
         banner.visibility=if(message.isEmpty())View.GONE else View.VISIBLE;banner.text=message
     }
@@ -314,15 +374,61 @@ class MainActivity : Activity() {
             }
         }
     }
-    private fun load(more:Boolean=false){
+    private fun cancelSearch(){
+        val old=searchSerial.getAndIncrement();searchJob?.cancel(true);searchJob=null;searchBusy=false
+        runCatching{NativeCore.execute(request("picker_cancel","session" to searchSession,"generation" to old).toString(),false)}
+    }
+    private fun warmSearch(){
+        if(!::shizuku.isInitialized||(!isGranted()&&!elevated)||isFinishing||isDestroyed)return
+        val privilege=elevated;val volumes=storageVolumes()
+        warmWorker.submit{runCatching{execute(request("index_warm","root" to root,"index_roots" to JSONArray(volumes)),privilege)}}
+    }
+    private fun searchFiles(more:Boolean){
         if(busy){pendingRefresh=true;return}
-        val a=archive;val requestedPath=current;val requestedMode=elevated;val prefix=a?.prefix
+        if(more&&searchBusy)return
+        if(!more){cancelSearch();items.clear();selected.clear();total=0;searchOffset=0;searchTotal=0;error="";truncated=false}
+        val gen=searchSerial.get();val term=query;val mode=elevated;val location=current;val volumes=if(isGranted()||elevated)storageVolumes()else listOf(root)
+        val scope=searchAll;searchBusy=true;updateHeader();renderList()
+        val req=when{
+            mode->request("search_tree","root" to root,"path" to location,"index_roots" to JSONArray(volumes),"indexed" to true,"scope_all" to scope,"query" to term,"hidden" to hidden,"sort" to sort,"offset" to if(more)items.size else 0)
+            more->request("picker_page","session" to searchSession,"generation" to gen,"offset" to searchOffset)
+            else->request("picker_begin","root" to root,"path" to location,"session" to searchSession,"generation" to gen,"index_roots" to JSONArray(volumes),"indexed" to true,"scope_all" to scope,"recursive" to true,"include_dirs" to true,"query" to term,"hidden" to hidden,"sort" to sort,"descending" to (sort!="name"),"mime_types" to JSONArray(listOf("*/*")))
+        }
+        searchJob=searchWorker.submit{
+            try{
+                if(searchSerial.get()!=gen)return@submit
+                val result=execute(req,mode);val array=result.getJSONArray("items");val found=ArrayList<Item>()
+                for(i in 0 until array.length())found.add(Item.from(array.getJSONObject(i)))
+                runOnUiThread{
+                    if(searchSerial.get()!=gen||query!=term||current!=location||elevated!=mode||isDestroyed||isFinishing)return@runOnUiThread
+                    items.addAll(found);searchOffset+=array.length();total=result.getInt("total");truncated=result.optBoolean("truncated");searchBusy=false;searchJob=null;renderList();if(!more)list.setSelection(0)
+                }
+            }catch(e:Exception){runOnUiThread{if(searchSerial.get()==gen&&!isFinishing&&!isDestroyed){searchBusy=false;searchJob=null;error=e.message?:"Search failed";renderList()}}}
+        }
+    }
+    private fun storageVolumes():List<String>{
+        val result=mutableListOf(sharedRoot())
+        getExternalFilesDirs(null).filterNotNull().drop(1).forEach{f->
+            val p=f.absolutePath.substringBefore("/Android/data/");if(p.startsWith("/storage/")&&!result.contains(p))result.add(p)
+        }
+        return result.map{runCatching{File(it).canonicalPath}.getOrDefault(it)}.distinct()
+    }
+    private fun load(more:Boolean=false){
+        if(archive==null&&query.isNotBlank()){searchFiles(more);return}
+        if(searchBusy||searchJob!=null)cancelSearch()
+        if(busy){pendingRefresh=true;return}
+        val a=archive;val requestedPath=current;val requestedMode=elevated;val prefix=a?.prefix;val requestedCategory=category;val requestedQuery=query
         if(!more){items.clear();selected.clear();total=0;truncated=false;error="";renderList()}
         updateHeader()
-        val req=if(a!=null)request("archive_browse","path" to a.working,"prefix" to a.prefix,"password" to a.password,"query" to query,"sort" to sort,"offset" to if(more)items.size else 0)
-            else request(if(recursive||category.isNotEmpty())"search_tree" else "list","path" to current,"category" to category,"query" to query,"hidden" to hidden,"sort" to sort,"offset" to if(more)items.size else 0)
-        task("Loading files",false,{execute(req,if(a!=null)false else requestedMode)},{d->
-            if(current!=requestedPath||elevated!=requestedMode||archive!==a||a?.prefix!=prefix){load();return@task}
+        val localRecent=a==null&&category=="recent"&&!elevated
+        val req=when{
+            a!=null->request("archive_browse","path" to a.working,"prefix" to a.prefix,"password" to a.password,"query" to query,"sort" to sort,"offset" to if(more)items.size else 0)
+            localRecent&&more->request("picker_page","session" to recentSession,"generation" to recentGeneration,"offset" to items.size)
+            localRecent->request("picker_begin","root" to root,"path" to root,"roots" to JSONArray(storageVolumes()),"session" to recentSession,"generation" to ++recentGeneration,"query" to query,"hidden" to hidden,"recursive" to true,"category" to "recent","sort" to "recent","descending" to true,"mime_types" to JSONArray(listOf("*/*")))
+            else->request(if(recursive||category.isNotEmpty())"search_tree" else "list","path" to current,"category" to category,"query" to query,"hidden" to hidden,"sort" to sort,"offset" to if(more)items.size else 0)
+        }
+        task("Loading files",false,{if(requestedCategory=="recent"&&!more&&!requestedMode)req.put("added_dates",RecentDates.read(this));execute(req,if(a!=null)false else requestedMode)},{d->
+            if(current!=requestedPath||elevated!=requestedMode||archive!==a||a?.prefix!=prefix||category!=requestedCategory||query!=requestedQuery){load();return@task}
             val array=d.getJSONArray("items");for(i in 0 until array.length())items.add(Item.from(array.getJSONObject(i)))
             total=d.getInt("total");truncated=d.optBoolean("truncated");error="";renderList();if(!more)list.setSelection(0)
         },{message->error=message;renderList()})
@@ -330,15 +436,18 @@ class MainActivity : Activity() {
     private fun renderList(){
         if(!::list.isInitialized)return
         (list.adapter as BaseAdapter).notifyDataSetChanged()
-        countText.text=if(selected.isNotEmpty())"${selected.size} selected" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
+        countText.text=if(searchBusy)"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
         emptyView.text=if(error.isNotBlank())"Unable to open\n$error" else if(query.isNotBlank())"No matching files" else "This folder is empty"
-        emptyView.visibility=if(items.isEmpty()&&!busy)View.VISIBLE else View.GONE
+        emptyView.visibility=if(items.isEmpty()&&!busy&&!searchBusy)View.VISIBLE else View.GONE
+        progress.visibility=if(busy||searchBusy)View.VISIBLE else View.GONE
         renderActions()
     }
-    private fun renderActions() {
+    private fun renderActions(){
         if(!::actions.isInitialized)return
         actions.removeAllViews()
-        if(busy){appendButton(actions,"Working…"){};return}
+        val show=!busy&&!searchBusy&&(selected.isNotEmpty()||clipboard!=null||archive!=null)
+        actions.visibility=if(show)View.VISIBLE else View.GONE
+        if(!show){updateFab();return}
         if(archive!=null){
             if(selected.isNotEmpty()){
                 appendButton(actions,"Extract",true){archive?.let{extractDialog(it.item,it.password,selectedItems().map{m->m.path})}}
@@ -347,25 +456,15 @@ class MainActivity : Activity() {
             }else{
                 appendButton(actions,"Extract",true){archive?.let{extractDialog(it.item,it.password)}}
                 if(clipboard!=null)appendButton(actions,"Add files"){archiveAdd()}
-                appendButton(actions,"Tools"){archiveTools()}
-                appendButton(actions,"Close"){closeArchive()}
+                appendButton(actions,"Tools"){archiveTools()};appendButton(actions,"Close"){closeArchive()}
             }
-            return
+        }else if(selected.isNotEmpty()){
+            appendButton(actions,"Copy"){makeClipboard(false)};appendButton(actions,"Move"){makeClipboard(true)}
+            appendButton(actions,"Archive",true){compress(selectedItems())};appendButton(actions,"More"){selectionMenu()}
+        }else if(clipboard!=null){
+            appendButton(actions,"Paste (${clipboard!!.files.size})",true){paste()};appendButton(actions,"Cancel"){clipboard=null;renderActions()}
         }
-        if(selected.isNotEmpty()) {
-            appendButton(actions,"Copy"){makeClipboard(false)}
-            appendButton(actions,"Move"){makeClipboard(true)}
-            appendButton(actions,"Archive",true){compress(selectedItems())}
-            appendButton(actions,"More"){selectionMenu()}
-        }else if(clipboard!=null) {
-            appendButton(actions,"Paste (${clipboard!!.files.size})",true){paste()}
-            appendButton(actions,"Cancel"){clipboard=null;renderActions()}
-            appendButton(actions,"New"){newMenu()}
-        }else{
-            appendButton(actions,"New",true){newMenu()}
-            appendButton(actions,"Select"){if(items.isNotEmpty())toggle(items.first())}
-            appendButton(actions,"Tools"){menu()}
-        }
+        updateFab()
     }
     private fun go(path:String) {
         if(busy){toast("Wait for the current operation");return}
@@ -384,7 +483,7 @@ class MainActivity : Activity() {
     }
     @Deprecated("Deprecated in Java")
     override fun onBackPressed(){
-        when{busy->toast("Operation in progress");selected.isNotEmpty()->{selected.clear();renderList()};archive!=null||category.isNotEmpty()||recursive||current!=root->up();else->super.onBackPressed()}
+        when{busy->toast("Operation in progress");query.isNotBlank()->{query="";search.setText("");cancelSearch();load()};selected.isNotEmpty()->{selected.clear();renderList()};archive!=null||category.isNotEmpty()||recursive||current!=root->up();else->super.onBackPressed()}
     }
     private fun pathDialog(){
         inputDialog("Go to location",current,"Absolute path"){p->
@@ -419,7 +518,11 @@ class MainActivity : Activity() {
         val scroller=ScrollView(this).apply{addView(browse)}
         dlg.setContentView(scroller)
         fun entry(label:String,action:()->Unit){browse.addView(text(label,16f,ink,true).apply{minHeight=dp(48);gravity=Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(5),dp(12),dp(5));setOnClickListener{dlg.dismiss();action()}})}
+        entry("Recent files"){if(isGranted()||elevated){closeArchive(false);root=sharedRoot();current=root;category="recent";recursive=true;resetSearch();load()}else storagePermission()}
         entry("Folder locations"){folderLocations()}
+        entry("Choose folder…"){if(elevated){folderLocations()}else startActivityForResult(PickerContract.internalFolder(this,current),102)}
+        entry("Import from device or cloud…"){importFiles()}
+        entry("Appearance"){if(!busy)RiftTheme.dialog(this){recreate()}}
         entry("Internal storage"){if(isGranted()||elevated){root=sharedRoot();go(root)}else storagePermission()}
         entry("Downloads"){if(isGranted()||elevated){root=sharedRoot();go("$root/Download")}else storagePermission()}
         entry("Saved locations"){bookmarks()}
@@ -456,12 +559,13 @@ class MainActivity : Activity() {
     }
     private fun saveBookmark(){val saved=preferences.getStringSet("bookmarks",emptySet())!!.toMutableSet();saved.add(current);preferences.edit().putStringSet("bookmarks",saved).apply();toast("Location saved")}
     private fun menu(){
-        val labels=arrayOf("New folder or file","Go to path","Save current location","Storage access","Show ${if(hidden)"fewer files (hide hidden)" else "hidden files"}","Select all loaded files","About Rift",if(recursive)"Search current folder only" else "Search this folder and subfolders")
+        val labels=arrayOf("New folder or file","Go to path","Save current location","Storage access","Show ${if(hidden)"fewer files (hide hidden)" else "hidden files"}","Select all loaded files","About Rift",if(recursive)"Search current folder only" else "Search this folder and subfolders","Import device / cloud files","Appearance")
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.2.0").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.0").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
+            8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()
     }
     private fun sortDialog(){
@@ -473,16 +577,16 @@ class MainActivity : Activity() {
     private fun toggle(item:Item) {
         if(item.link){toast("Symbolic links are not supported");return}
         if(!selected.add(item.path))selected.remove(item.path)
-        renderList()
+        search.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken,0);renderList()
     }
     private fun itemMenu(item:Item) {
         if(archive!=null){archiveItemMenu(item);return}
         if(item.link){showError("Symbolic links are not supported.");return}
         val labels=mutableListOf("Rename","Copy","Move","Properties","Delete")
-        if(!item.directory){labels.add(0,"Open with…");labels.add(1,"Share");labels.add("Split file");if(item.name.endsWith(".001"))labels.add("Join parts");if(extension(item.name) in setOf("txt","md","json","xml","csv","log","ini","conf","html","kt","rs","py","java","sh"))labels.add("Edit text")}
+        if(!item.directory){labels.add(0,"Open with…");labels.add(1,"Share");labels.add("Export / save to…");labels.add("Split file");if(item.name.endsWith(".001"))labels.add("Join parts");if(extension(item.name) in setOf("txt","md","json","xml","csv","log","ini","conf","html","kt","rs","py","java","sh"))labels.add("Edit text")}
         if(isArchive(item.name)&&!item.directory){labels.add("View archive");labels.add("Extract");labels.add("Test archive")}
         AlertDialog.Builder(this).setTitle(item.name).setItems(labels.toTypedArray()){_,idx->when(labels[idx]){
-            "Open with…"->open(item,false);"Share"->open(item,true);"Rename"->rename(item)
+            "Open with…"->open(item,false);"Share"->open(item,true);"Export / save to…"->exportFile(item);"Rename"->rename(item)
             "Copy"->{clipboard=Clipboard(listOf(item),false,elevated);renderActions();toast("Ready to paste")}
             "Move"->{clipboard=Clipboard(listOf(item),true,elevated);renderActions();toast("Navigate to the destination")}
             "Properties"->properties(item);"Delete"->delete(listOf(item))
@@ -704,6 +808,7 @@ class MainActivity : Activity() {
         val name=EditText(this).apply{setText(base);hint="New folder name";isSingleLine=true}
         val pass=EditText(this).apply{hint="Password (optional)";setText(password);inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD}
         form.addView(text("Destination folder",12f,muted,true));form.addView(dest)
+        if(!elevated&&isGranted())form.addView(button("Browse destination"){folderTarget=dest;startActivityForResult(PickerContract.internalFolder(this,dest.text.toString()),103)})
         form.addView(text("Extract into a new folder",12f,muted,true));form.addView(name)
         form.addView(text("Password",12f,muted,true));form.addView(pass)
         AlertDialog.Builder(this).setTitle("Extract archive").setView(form).setPositiveButton("Extract"){_,_->
@@ -729,6 +834,76 @@ class MainActivity : Activity() {
         val a=archive?.takeIf{it.item.path==item.path};val privileged=a?.elevatedOrigin?:elevated
         task("Testing integrity",true,{val working=a?.working?:stageArchive(item,privileged);try{execute(request("archive_test","path" to working,"password" to password),false)}finally{if(a==null&&privileged)File(working).parentFile?.deleteRecursively()}},{AlertDialog.Builder(this).setTitle("Integrity test passed").setMessage("All supported archive members could be decoded.").setPositiveButton("Close",null).show();renderList()},
             {msg->AlertDialog.Builder(this).setTitle("Integrity test failed").setMessage(msg).setPositiveButton("Try password"){_,_->passwordPrompt{testArchive(item,it)}}.setNegativeButton("Close",null).show();renderList()})
+    }
+    private fun importFiles(){
+        if(busy||archive!=null)return
+        val target=current
+        if(elevated&&!isGranted()){showError("Grant all-files access to stage imported files safely.");return}
+        importPending=target to elevated
+        val intent=Intent(this,PickerActivity::class.java).setAction(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+        startActivityForResult(intent,101)
+    }
+    private fun exportFile(item:Item){
+        if(busy)return
+        exportPending=item to elevated
+        val mime=PickerContract.localMime(item.name)
+        val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE,item.name)
+        runCatching{startActivityForResult(intent,104)}.onFailure{exportPending=null;showError("Android save picker is unavailable")}
+    }
+    private fun incomingName(uri:Uri,index:Int):String{
+        val raw=runCatching{contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else null}}.getOrNull().orEmpty()
+        var name=raw.take(512).map{if(it=='/'||it=='\\'||it.isISOControl())'_' else it}.joinToString("").trim()
+        while(name.toByteArray(Charsets.UTF_8).size>230)name=name.dropLast(if(name.length>=2&&name.last().isLowSurrogate()&&name[name.length-2].isHighSurrogate())2 else 1)
+        return name.takeIf{it.isNotEmpty()&&it!="."&&it!=".."}?:"Imported-$index"
+    }
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        when(requestCode){
+            102->if(resultCode==RESULT_OK){data?.getStringExtra(PickerContract.EXTRA_FOLDER)?.let{root=storageRootOf(it);go(it)}}
+            103->{if(resultCode==RESULT_OK)data?.getStringExtra(PickerContract.EXTRA_FOLDER)?.let{folderTarget?.setText(it)};folderTarget=null}
+            101->{
+                val pending=importPending;importPending=null
+                if(resultCode!=RESULT_OK||pending==null)return
+                val uris=runCatching{PickerContract.uris(data)}.getOrElse{showError(it.message?:"Invalid file selection");return}
+                if(uris.isEmpty())return
+                val (target,privileged)=pending
+                task("Importing files",true,{
+                    val stage=java.nio.file.Files.createTempDirectory(File(if(privileged)sharedRoot()else target).toPath(),".rift-import-").toFile()
+                    val names=HashSet<String>();val outputs=ArrayList<String>()
+                    var completedStage=false
+                    try{
+                        for((index,uri) in uris.withIndex()){
+                            val base=incomingName(uri,index+1);var name=base;var n=2
+                            while(!names.add(name)){name=base.substringBeforeLast('.',base)+" ("+(n++)+")"+if(base.contains('.'))"."+base.substringAfterLast('.')else ""}
+                            val out=File(stage,name)
+                            val fd=contentResolver.openFileDescriptor(uri,"r")?:throw java.io.IOException("Provider could not open "+name)
+                            try{response(NativeCore.stageFile(fd.detachFd(),out.absolutePath))}finally{fd.close()}
+                            outputs.add(out.absolutePath)
+                        }
+                        completedStage=true
+                        val result=execute(request("move","path" to target,"paths" to JSONArray(outputs)),privileged)
+                        stage.delete();result
+                    }catch(e:Exception){
+                        if(!completedStage)stage.deleteRecursively()
+                        throw java.io.IOException((e.message?:"Import failed")+if(completedStage)"\nStaging files: "+stage.absolutePath else "")
+                    }
+                },{toast("Imported ${uris.size} file(s)");load()},{msg->showError(msg);load()})
+            }
+            104->{
+                val pending=exportPending;exportPending=null
+                val uri=data?.data
+                if(resultCode!=RESULT_OK||pending==null||uri?.scheme!="content")return
+                val (item,privileged)=pending
+                task("Saving to provider",true,{
+                    val source=if(privileged)shizuku.openFile(item.path)else android.os.ParcelFileDescriptor.adoptFd(NativeCore.openReadFd(execute(request("open","path" to item.path),false).getString("path")))
+                    source.use{input->
+                        val output=contentResolver.openFileDescriptor(uri,"w")?:throw java.io.IOException("Provider rejected output")
+                        output.use{response(NativeCore.copyFd(input.detachFd(),it.detachFd()))}
+                    }
+                },{toast("File saved")},{msg->showError("$msg\nThe provider may have left an incomplete output file.")})
+            }
+        }
     }
     private fun open(item:Item,share:Boolean){
         val privileged=elevated

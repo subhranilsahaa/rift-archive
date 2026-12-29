@@ -6,6 +6,8 @@ object NativeCore {
     init { System.loadLibrary("rift_core") }
     @JvmStatic external fun execute(request: String, elevated: Boolean): String
     @JvmStatic external fun stageFile(fd: Int, destination: String): String
+    @JvmStatic external fun copyFd(source: Int, destination: Int): String
+    @JvmStatic external fun openReadFd(path:String): Int
 }
 fun request(op: String, vararg pairs: Pair<String, Any?>): JSONObject =
     JSONObject().put("op", op).apply { pairs.forEach { put(it.first, it.second) } }

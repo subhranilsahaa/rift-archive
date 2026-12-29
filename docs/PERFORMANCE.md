@@ -20,3 +20,18 @@ Requires Python 3, JDK17, Rust and cached Cargo dependencies. No private files a
 ## Real-device validation still required
 
 Install Rift plus the phone's usual file manager. Use identical disposable folder fixtures. Compare cold/warm opening time, large directory scroll frame timing (ADB gfxinfo/Perfetto, 8.33 ms at 120 Hz), copy/extract throughput, memory and battery, and repeat under Shizuku mode. Check About's requested/actual refresh rate and system refresh indicator; Android may override the requested max. No Android device was attached to this workspace.
+
+## v0.3.0 picker paging and device-wide search
+
+Same host methodology as above: Rust optimized release build, same Linux workspace and OpenJDK17; generated disposable files only. These are backend-only measurements, not a measured comparison against the Google Files/AOSP Android app. UI frame times, Binder/JNI, MediaStore, Shizuku and physical phone I/O are excluded.
+
+Picker benchmark (`cargo run --release --offline --manifest-path native/Cargo.toml --example picker_bench`): 10,000 entries, five warmups, 25 measured trials. Initial scan: median 23.369 ms, p95 42.377 ms. Cached 256-row page: median 0.747 ms, p95 3.970 ms. Fresh 180-row listing rescanning storage: median 18.828 ms, p95 32.029 ms. Snapshot paging was about 25x faster than the fresh scan. This run predates the additional fast-path improvement for unrestricted MIME matches.
+
+Search benchmark (`./benchmarks/run-search.sh`): fixtures contain 10,000 or 50,000 files in 200 nested directories; 1% contain the substring madan. Identical case-insensitive substring query, directory-first/name ordering and serialization of up to 256 matching rows. Filesystem caches warm, 10 warmups, 25 measured runs. Java uses NIO walkFileTree with BasicFileAttributes and an equivalent response builder; it is not a proprietary Android file manager. Cold Rust means a freshly rebuilt in-process index, not cold disk caches. Java cached keeps a list and searches it linearly; Rust uses a bounded trigram posting index and verifies exact substrings. Neither is a universal representation of all Android file managers.
+
+| Files | Rust cold median / p95 (ms) | Java scan median / p95 (ms) | Rust warm median / p95 (ms) | Java cached median / p95 (ms) |
+|---:|---:|---:|---:|---:|
+| 10,000 | 31.042 / 80.705 | 29.739 / 48.422 | 0.392 / 0.774 | 0.411 / 1.108 |
+| 50,000 | 173.577 / 400.555 | 181.651 / 392.737 | 0.977 / 2.097 | 2.244 / 5.492 |
+
+Warm search was 76x/186x quicker than the repeated full Java scan, and about 1.05x/2.30x quicker than the Java cached implementation in this specific run. Cold indexing has a cost and 10k cold Rust was slightly slower in this run. An earlier linear Rust index had warm medians 0.817/3.067 ms; the Java cached comparator won that round. Trigram indexing and sorting once trade cold CPU/memory for faster repeated substring queries. For short queries and exceptionally large filename dictionaries Rift falls back to a linear in-memory scan. Max index: 150,000 visited entries; max posting budget: 5 million entries. User-facing search has a 100 ms debounce and calls JNI; the benchmark excludes this intentional delay. Physical-device comparisons remain required.

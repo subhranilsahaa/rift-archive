@@ -47,6 +47,12 @@ pub(super) fn browse(v:&Value,elevated:bool)->Result<Value>{
     Ok(sorted(rows.into_values().collect(),v))
 }
 pub(super) fn search_tree(v:&Value,elevated:bool)->Result<Value>{
+    if v["indexed"].as_bool().unwrap_or(false){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let (rows,truncated)=search_index::query(v,elevated,&cancel)?;
+        let mut result=file_page(rows,v);result["truncated"]=json!(truncated);return Ok(result);
+    }
+
     let base=required_path(v,"path",elevated)?;
     let query=optional(v,"query").to_lowercase();
     let cat=optional(v,"category");
@@ -70,12 +76,13 @@ pub(super) fn search_tree(v:&Value,elevated:bool)->Result<Value>{
                 "audio"=>m.is_file()&&["mp3","flac","wav","m4a","aac","ogg","opus"].contains(&ext.as_str()),
                 "documents"=>m.is_file()&&["pdf","txt","md","doc","docx","xls","xlsx","ppt","pptx","odt","epub","csv"].contains(&ext.as_str()),
                 "archives"=>m.is_file()&&archive_format(&p).is_ok(),
+                "recent"=>m.is_file(),
                 _=>true
             };
-            if matches&&name.to_lowercase().contains(&query){rows.push(FileRow::from_metadata(p,name,&m));}
+            if matches&&name.to_lowercase().contains(&query){let row=FileRow::from_metadata(p,name,&m);rows.push(if cat=="recent"{let mut row=row.with_added(&m);if let Some(added)=row.path.to_str().and_then(|p|v["added_dates"].get(p)).and_then(Value::as_u64){row.added=row.added.max(added);}row}else{row});}
         }
     }
-    let mut result=file_page(rows,v);result["truncated"]=json!(truncated);Ok(result)
+    let mut recent=v.clone();if cat=="recent"{recent["sort"]=json!("recent");}let mut result=file_page(rows,&recent);result["truncated"]=json!(truncated);Ok(result)
 }
 fn backup(p:&Path)->Result<PathBuf>{
     // Original remains untouched until a complete replacement and backup exist.
