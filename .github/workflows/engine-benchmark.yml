@@ -1,0 +1,46 @@
+name: Engine benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'bench/current-engine-*'
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.88.0'
+      - name: Fetch locked Rust dependencies
+        run: cargo fetch --locked --manifest-path native/Cargo.toml
+      - name: Run current Rift engine versus Java NIO
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p benchmark-output
+          {
+            echo "Source commit: $(git rev-parse HEAD)"
+            date -u
+            uname -a
+            lscpu
+            rustc --version
+            java -version
+            echo '=== DIRECTORY ==='
+            bash benchmarks/run-list.sh
+            echo '=== SEARCH ==='
+            bash benchmarks/run-search.sh
+          } 2>&1 | tee benchmark-output/engine-benchmark.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: engine-benchmark
+          path: benchmark-output/engine-benchmark.txt
+          if-no-files-found: warn
