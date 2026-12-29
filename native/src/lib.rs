@@ -489,7 +489,6 @@ fn execute(v:&Value,elevated:bool)->Result<Value> {
     match string(v,"op")? {
         "index_warm"=>search_index::warm(v,elevated),
         "index_invalidate"=>{search_index::invalidate();Ok(json!({}))},
-        "picker_begin"|"picker_page"|"picker_cancel"|"picker_validate"=>picker::dispatch(v,elevated),
         "search_tree"=>advanced::search_tree(v,elevated),
         "archive_browse"=>advanced::browse(v,elevated),
         "archive_edit"=>advanced::edit(v,elevated),
@@ -562,15 +561,18 @@ fn execute(v:&Value,elevated:bool)->Result<Value> {
     }
 }
 pub fn dispatch(request:&str,elevated:bool)->String {
-    let result=std::panic::catch_unwind(|| -> Result<Value> {
+    let result=std::panic::catch_unwind(|| -> Result<String> {
         let v:Value=serde_json::from_str(request)?;
         let op=optional(&v,"op");
+        // Picker pages return a typed, directly serialized envelope. Other
+        // operations retain their existing Value-based response contract.
+        if matches!(op,"picker_begin"|"picker_page"|"picker_cancel"|"picker_validate"){return picker::dispatch(&v,elevated);}
         let result=execute(&v,elevated);
         if matches!(op,"mkdir"|"touch"|"rename"|"delete"|"copy"|"move"|"archive_create"|"archive_extract"|"archive_edit"|"split"|"join"|"write_text"){search_index::invalidate();}
-        result
+        result.map(|data|json!({"ok":true,"data":data}).to_string())
     });
     match result {
-        Ok(Ok(v))=>json!({"ok":true,"data":v}).to_string(),
+        Ok(Ok(v))=>v,
         Ok(Err(e))=>json!({"ok":false,"error":e.to_string()}).to_string(),
         Err(_)=>json!({"ok":false,"error":"Native operation failed unexpectedly"}).to_string()
     }

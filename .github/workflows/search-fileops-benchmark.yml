@@ -1,0 +1,42 @@
+name: Search and file operations benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: 'Baseline commit to compare'
+        required: true
+        default: 'b407456d3e561ed30924eb2dcb36f4a9e1b0b387'
+  push:
+    branches:
+      - 'bench/search-fileops-*'
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.88.0'
+      - name: Compare search candidate and file operations
+        env:
+          BASELINE: ${{ inputs.baseline || 'b407456d3e561ed30924eb2dcb36f4a9e1b0b387' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p benchmark-output
+          bash benchmarks/run-search-fileops.sh "$BASELINE" 2>&1 | tee benchmark-output/search-fileops.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: search-fileops-benchmark
+          path: benchmark-output/search-fileops.txt
+          if-no-files-found: warn

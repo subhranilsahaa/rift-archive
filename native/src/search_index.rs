@@ -45,7 +45,7 @@ impl IndexedRow{
     fn stat(m:&Metadata)->EntryMetadata{
         EntryMetadata{size:m.len(),modified:m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_secs()).unwrap_or(0)}
     }
-    pub(super) fn hydrate(&self)->Option<FileRow>{
+    pub(super) fn metadata(&self)->Option<(u64,u64)>{
         // Never follow a final-component symlink or a changed entry type. Actual file operations
         // still revalidate the complete target path independently.
         let meta=self.metadata.get_or_init(||{
@@ -53,7 +53,11 @@ impl IndexedRow{
             if m.file_type().is_symlink()||!(m.is_file()||m.is_dir())||m.is_dir()!=self.directory{return None;}
             Some(Self::stat(&m))
         }).as_ref()?;
-        Some(FileRow{path:self.path.clone(),name:self.name.clone(),sort_name:self.sort_name.clone(),directory:self.directory,link:false,size:meta.size,modified:meta.modified,added:meta.modified})
+        Some((meta.size,meta.modified))
+    }
+    pub(super) fn hydrate(&self)->Option<FileRow>{
+        let (size,modified)=self.metadata()?;
+        Some(FileRow{path:self.path.clone(),name:self.name.clone(),sort_name:self.sort_name.clone(),directory:self.directory,link:false,size,modified,added:modified})
     }
 }
 pub(super) type SharedRow=Arc<IndexedRow>;
@@ -216,16 +220,3 @@ pub(super) fn query(v:&Value,elevated:bool,cancel:&AtomicBool)->Result<SearchRes
     Ok(SearchResult{rows,truncated,indexing:data.indexing,scanned:data.scanned})
 }
 
-/// Materialize only a page of names; skip entries that vanished or changed type.
-/// next_offset tracks candidates consumed, not output rows, so vanished files
-/// cannot cause duplicates or stuck pagination.
-pub(super) fn materialize_page(rows:&[SharedRow],offset:usize,limit:usize,cancel:&AtomicBool)->Result<(Vec<FileRow>,usize)>{
-    let mut next=offset.min(rows.len());
-    let mut page=Vec::with_capacity(limit.min(rows.len().saturating_sub(next)));
-    while next<rows.len()&&page.len()<limit{
-        if cancel.load(Ordering::Relaxed){return Err(invalid("Search cancelled"));}
-        let row=&rows[next];next+=1;
-        if let Some(row)=row.hydrate(){page.push(row);}
-    }
-    Ok((page,next))
-}
