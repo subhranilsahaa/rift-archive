@@ -5,6 +5,7 @@ def adb(*args,check=True):
     r=sp.run(["adb",*args],text=True,stdout=sp.PIPE,stderr=sp.STDOUT,check=check)
     return r.stdout
 def tap(n):
+    print("TAP",n.attrib.get("text"),n.attrib.get("content-desc"),n.attrib["bounds"],flush=True)
     x,y,x2,y2=map(int,re.findall(r"\d+",n.attrib["bounds"]))
     adb("shell","input","tap",str((x+x2)//2),str((y+y2)//2));time.sleep(.7)
 def ui():
@@ -30,7 +31,7 @@ def find(labels,seconds=25,required=True,contains=False):
         except (sp.CalledProcessError,ET.ParseError):pass
         time.sleep(.4)
     if required:
-        (out/"logcat.txt").write_text(adb("logcat","-d","-t","2500"))
+        (out/"logcat.txt").write_text(adb("logcat","-d","-s","DocumentsUI","RootsCache","ProvidersAccess","DirectoryLoader","AndroidRuntime","RiftCaller","ContentProvider","ActivityTaskManager","ContentResolver","ExternalStorage","DatabaseUtils","System.err","RiftDocumentsProvider","DocumentsProvider"))
         raise RuntimeError("Missing UI "+repr(labels))
 def hit(*labels):tap(find(labels))
 def screenshot(name):
@@ -66,8 +67,26 @@ if not find(["Rift Archive"],seconds=3,required=False):
                 tap(n);break
         else:raise RuntimeError("No DocumentsUI roots menu")
 root=find(["Rift Archive"],seconds=25)
-screenshot("rift-root-in-files");tap(root)
-hit("Download")
+screenshot("rift-root-in-files")
+(out/"root-drawer.xml").write_text((out/"last-ui.xml").read_text())
+adb("logcat","-c")
+tap(root);time.sleep(2)
+screenshot("rift-root-after-tap")
+nodes=ui()
+(out/"root-after-tap.xml").write_text((out/"last-ui.xml").read_text())
+print("After root click:",[(n.attrib.get("text"),n.attrib.get("content-desc")) for n in nodes if n.attrib.get("text") or n.attrib.get("content-desc")],flush=True)
+# If UIAutomator's root label was a displaced tap target, open the drawer
+# again and tap its actual visible center via its bounds.
+if not find(["Download"],seconds=5,required=False):
+    nav=find(["Show roots","Open navigation drawer","Show navigation drawer"],seconds=5,required=False)
+    if nav is not None:tap(nav)
+    root=find(["Rift Archive"])
+    tap(root);time.sleep(2)
+    screenshot("rift-root-after-second-tap")
+    ui()
+    (out/"root-after-second-tap.xml").write_text((out/"last-ui.xml").read_text())
+    (out/"root-logcat.txt").write_text(adb("logcat","-d"))
+if find(["RiftSafPublic.txt"],seconds=3,required=False) is None:hit("Download","Downloads")
 hit("RiftSafPublic.txt")
 status=find(["Selected=1 readable=1 Rift read-only=1 authority=dev.rift.archive.documents"],seconds=35,required=False)
 if status is None:
