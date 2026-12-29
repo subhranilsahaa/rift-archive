@@ -245,7 +245,7 @@ fn remove(p:&Path)->Result<()> {
 fn archive_format(p:&Path)->Result<&'static str> {
     let n = p.to_string_lossy().to_lowercase();
     for (suffix,kind) in [(".tar.gz","tgz"),(".tgz","tgz"),(".tar.bz2","tbz2"),(".tbz2","tbz2"),(".tar.xz","txz"),(".txz","txz"),
-       (".zip","zip"),(".apk","zip"),(".jar","zip"),(".7z","7z"),(".rar","rar"),(".tar","tar"),(".gz","gz"),(".bz2","bz2"),(".xz","xz")] {
+       (".zip","zip"),(".apk","zip"),(".apks","zip"),(".jar","zip"),(".7z","7z"),(".rar","rar"),(".tar","tar"),(".gz","gz"),(".bz2","bz2"),(".xz","xz")] {
         if n.ends_with(suffix) {return Ok(kind);}
     }
     Err(invalid("Unsupported archive type"))

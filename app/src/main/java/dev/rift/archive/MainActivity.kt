@@ -114,6 +114,8 @@ class MainActivity : Activity() {
     private var folderTarget:EditText?=null
     private var exportPending:Pair<Item,Boolean>?=null
     private var importPending:Pair<String,Boolean>?=null
+    private data class InstallRequest(val uris:List<Uri>,val bundle:Boolean)
+    private var installPending:InstallRequest?=null
     // Only the listing worker owns this immutable, paged snapshot.
     private var recentSnapshot:RecentListing.Snapshot?=null
     private val recentCancelled=java.util.concurrent.atomic.AtomicBoolean(false)
@@ -152,6 +154,7 @@ class MainActivity : Activity() {
         hidden=preferences.getBoolean("hidden",false);sort=preferences.getString("sort","name")?:"name"
         root=if(isGranted())sharedRoot() else filesDir.canonicalPath
         current=root
+        savedInstanceState?.getStringArrayList("pending_install")?.takeIf{it.isNotEmpty()}?.let{installPending=InstallRequest(it.map(Uri::parse),savedInstanceState.getBoolean("pending_install_bundle"))}
         savedInstanceState?.getString("pending_import")?.let{importPending=it to savedInstanceState.getBoolean("pending_import_elevated")}
         savedInstanceState?.getBundle("pending_export")?.let{b->
             val path=b.getString("path")?:return@let
@@ -202,6 +205,7 @@ class MainActivity : Activity() {
     }
     override fun onSaveInstanceState(out:Bundle){
         super.onSaveInstanceState(out);out.putString("local_path",current);out.putBoolean("elevated",elevated);out.putBoolean("recent",category=="recent");out.putString("search_query",if(archive==null)query else "");out.putBoolean("search_all",searchAll);out.putString("category",category);out.putBoolean("recursive",recursive)
+        installPending?.let{out.putStringArrayList("pending_install",ArrayList(it.uris.map(Uri::toString)));out.putBoolean("pending_install_bundle",it.bundle)}
         importPending?.let{out.putString("pending_import",it.first);out.putBoolean("pending_import_elevated",it.second)}
         exportPending?.let{(item,privileged)->out.putBundle("pending_export",Bundle().apply{putString("name",item.name);putString("path",item.path);putLong("size",item.size);putLong("modified",item.modified);putBoolean("elevated",privileged)})}
     }
@@ -311,6 +315,7 @@ class MainActivity : Activity() {
             a!=null&&item.directory->{a.prefix=item.path;resetSearch();load()}
             a!=null->openMember(a,item,false)
             item.directory->go(item.path)
+            isInstallable(item.name)->installItems(listOf(item))
             isArchive(item.name)->archiveOpen(item)
             else->open(item,false)
         }
@@ -682,7 +687,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
             5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.8").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.9").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()
@@ -778,9 +783,12 @@ class MainActivity : Activity() {
         if(archive!=null){archiveItemMenu(item);return}
         if(item.link){showError("Symbolic links are not supported.");return}
         val packed=!item.directory&&isArchive(item.name)
-        val primary=if(packed)listOf(SheetAction("Extract","download"){extractDialog(item,"")},SheetAction("Browse","archive"){archiveOpen(item)},SheetAction("Test","shield"){testArchive(item,"")})
+        val installable=!item.directory&&isInstallable(item.name)
+        val primary=if(installable)listOf(SheetAction("Install","download"){installItems(listOf(item))},SheetAction("Browse","archive"){archiveOpen(item)},SheetAction("Extract","archive"){extractDialog(item,"")})
+            else if(packed)listOf(SheetAction("Extract","download"){extractDialog(item,"")},SheetAction("Browse","archive"){archiveOpen(item)},SheetAction("Test","shield"){testArchive(item,"")})
             else listOf(SheetAction("Compress","archive"){compress(listOf(item))},SheetAction("Copy","copy"){copyItems(listOf(item),false)},SheetAction("Cut","cut"){copyItems(listOf(item),true)})
         val general=mutableListOf<SheetAction>()
+        if(installable)general.add(SheetAction("Test integrity","shield"){testArchive(item,"")})
         if(packed)general.addAll(listOf(SheetAction("Compress","archive"){compress(listOf(item))},SheetAction("Copy","copy"){copyItems(listOf(item),false)},SheetAction("Cut","cut"){copyItems(listOf(item),true)}))
         if(item.directory)general.add(SheetAction("Open folder","folder"){go(item.path)})
         else general.addAll(listOf(SheetAction("Open with…","open"){open(item,false)},SheetAction("Share","share"){open(item,true)}))
@@ -799,6 +807,8 @@ class MainActivity : Activity() {
         val s=selectedItems();if(s.isEmpty())return
         val primary=listOf(SheetAction("Compress","archive"){compress(s)},SheetAction("Copy","copy"){copyItems(s,false)},SheetAction("Cut","cut"){copyItems(s,true)})
         val common=mutableListOf(SheetAction("Select all loaded","select"){selected.addAll(items.filterNot{it.link}.map{it.path});renderList()},SheetAction("Clear selection","×"){selected.clear();renderList()})
+        if(s.size==1&& !s.first().directory&&isInstallable(s.first().name))common.add(0,SheetAction("Install","download"){installItems(s)})
+        else if(s.size>1&&s.size<=ApkBundle.MAX_APKS&&s.all{!it.directory&&!it.link&&extension(it.name)=="apk"})common.add(0,SheetAction("Install as split package","download"){installItems(s)})
         if(s.size==1){
             val item=s.first()
             if(!item.directory&&isArchive(item.name))common.add(0,SheetAction("Extract","download"){extractDialog(item,"")})
@@ -847,7 +857,8 @@ class MainActivity : Activity() {
         d.show()
     }
     private fun extension(name:String)=name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    private fun isArchive(name:String)=extension(name) in setOf("zip","7z","rar","tar","gz","bz2","xz","tgz","tbz2","txz","apk","jar")
+    private fun isInstallable(name:String)=extension(name) in setOf("apk","apks")
+    private fun isArchive(name:String)=extension(name) in setOf("zip","7z","rar","tar","gz","bz2","xz","tgz","tbz2","txz","apk","apks","jar")
     private fun size(bytes:Long):String {
         if(bytes<1024)return "$bytes B"
         val units=arrayOf("KiB","MiB","GiB","TiB")
@@ -1015,8 +1026,10 @@ class MainActivity : Activity() {
     }
     private fun archiveItemMenu(item:Item){
         val a=archive?:return
-        val primary=mutableListOf(SheetAction("Extract","download"){extractDialog(a.item,a.password,listOf(item.path))})
-        if(!item.directory){primary.add(SheetAction("Open","open"){openMember(a,item,false)});primary.add(SheetAction("Share","share"){openMember(a,item,true)})}
+        val primary=mutableListOf<SheetAction>()
+        if(!item.directory&&isInstallable(item.name))primary.add(SheetAction("Install","download"){openMember(a,item,false)})
+        primary.add(SheetAction("Extract","download"){extractDialog(a.item,a.password,listOf(item.path))})
+        if(!item.directory){if(!isInstallable(item.name))primary.add(SheetAction("Open","open"){openMember(a,item,false)});primary.add(SheetAction("Share","share"){openMember(a,item,true)})}
         else primary.add(SheetAction("Browse","folder"){activate(item)})
         val editable=!a.elevatedOrigin&&extension(a.item.name) in setOf("zip","7z")
         val options=mutableListOf(SheetAction("Select multiple","select"){toggle(item)})
@@ -1058,7 +1071,7 @@ class MainActivity : Activity() {
                 execute(request("archive_extract","path" to a.working,"destination" to folder.absolutePath,"name" to "contents","password" to a.password,"members" to JSONArray(listOf(item.path))),false)
                 HandoffProvider.uriFor(this,File(File(folder,"contents"),item.path))
             }catch(e:Exception){folder.deleteRecursively();throw e}
-        },{uri->launchHandoff(item,uri,share)})
+        },{uri->if(!share&&isInstallable(item.name))requestInstall(InstallRequest(listOf(uri),extension(item.name)=="apks")) else launchHandoff(item,uri,share)})
     }
     private fun splitFile(item:Item){inputDialog("Split into raw .001 volumes","100","Part size in MiB"){v->
         val n=v.toLongOrNull();if(n==null||n !in 1..16384){showError("Enter 1–16384 MiB");return@inputDialog}
@@ -1163,6 +1176,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
         when(requestCode){
+            105->{
+                val pending=installPending;installPending=null
+                if(pending!=null){if(packageManager.canRequestPackageInstalls())continueInstall(pending) else toast("Installation permission was not granted")}
+            }
             102->if(resultCode==RESULT_OK){data?.getStringExtra(PickerContract.EXTRA_FOLDER)?.let{root=storageRootOf(it);go(it)}}
             103->{if(resultCode==RESULT_OK)data?.getStringExtra(PickerContract.EXTRA_FOLDER)?.let{folderTarget?.setText(it)};folderTarget=null}
             101->{
@@ -1207,6 +1224,75 @@ class MainActivity : Activity() {
                 },{toast("File saved")},{msg->showError("$msg\nThe provider may have left an incomplete output file.")})
             }
         }
+    }
+    private fun installItems(files:List<Item>){
+        if(busy||files.isEmpty()||files.size>ApkBundle.MAX_APKS||files.any{it.directory||it.link||!isInstallable(it.name)})return
+        val bundle=files.size==1&&extension(files.first().name)=="apks"
+        if(!bundle&&files.any{extension(it.name)!="apk"}){showError("Select one APKS bundle or APK files from one split package.");return}
+        val privileged=elevated
+        val prepare={
+            task("Preparing installation",true,{
+                val stages=mutableListOf<File>()
+                try{
+                    val local=files.map{item->
+                        if(!privileged)File(execute(request("open","path" to item.path),false).getString("path"))
+                        else{
+                            val folder=File(cacheDir,"handoff/"+UUID.randomUUID())
+                            if(!folder.mkdirs())throw java.io.IOException("Cannot prepare installer file")
+                            stages.add(folder)
+                            val out=File(folder,item.name)
+                            shizuku.openFile(item.path).use{response(NativeCore.stageFile(it.detachFd(),out.absolutePath))}
+                            out
+                        }
+                    }
+                    InstallRequest(HandoffProvider.urisFor(this,local),bundle)
+                }catch(e:Exception){stages.forEach{it.deleteRecursively()};throw e}
+            },{requestInstall(it)})
+        }
+        if(files.size>1)AlertDialog.Builder(this).setTitle("Install split package?")
+            .setMessage("Install these ${files.size} APK files as one app. They must belong to the same package and version.")
+            .setPositiveButton("Continue"){_,_->prepare()}.setNegativeButton("Cancel",null).show()
+        else prepare()
+    }
+    private fun requestInstall(request:InstallRequest){
+        if(!packageManager.canRequestPackageInstalls()){
+            AlertDialog.Builder(this).setTitle("Allow app installs")
+                .setMessage("Android requires permission to install apps from Rift. Enable Allow from this source, then return to continue. Android will still ask you to confirm each installation.")
+                .setPositiveButton("Settings"){_,_->
+                    installPending=request
+                    runCatching{startActivityForResult(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:$packageName")),105)}
+                        .onFailure{installPending=null;showError("Android's install permission settings are unavailable.")}
+                }.setNegativeButton("Cancel",null).show()
+            return
+        }
+        continueInstall(request)
+    }
+    private fun continueInstall(request:InstallRequest){
+        if(request.bundle){
+            task("Reading split APK bundle",true,{PackageInstalls.prepareBundle(this,request.uris.single())},{bundle->choosePackageParts(bundle)})
+        }else{
+            task("Preparing Android installer",true,{PackageInstalls.installUris(this,request.uris)},{toast("Confirm the installation in Android");renderList()})
+        }
+    }
+    private fun choosePackageParts(bundle:PackageInstalls.PreparedBundle){
+        val entries=bundle.entries
+        val defaults=ApkBundle.defaultSelection(entries,Build.SUPPORTED_ABIS.toList())
+        val checked=BooleanArray(entries.size){entries[it].name in defaults}
+        var submitted=false
+        val dialog=AlertDialog.Builder(this).setTitle("Install APK bundle")
+            .setMultiChoiceItems(entries.map{it.name+" · "+size(it.size)}.toTypedArray(),checked){_,which,value->checked[which]=value}
+            .setPositiveButton("Install",null).setNegativeButton("Cancel",null).create()
+        dialog.setOnDismissListener{if(!submitted)bundle.file.parentFile?.deleteRecursively()}
+        dialog.setOnShowListener{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                val chosen=entries.filterIndexed{i,_->checked[i]}
+                val message=ApkBundle.selectionError(chosen)
+                if(message!=null){toast(message);return@setOnClickListener}
+                submitted=true;dialog.dismiss()
+                task("Preparing Android installer",true,{PackageInstalls.installBundle(this,bundle,chosen)},{toast("Confirm the installation in Android");renderList()})
+            }
+        }
+        dialog.show()
     }
     private fun open(item:Item,share:Boolean){
         val privileged=elevated

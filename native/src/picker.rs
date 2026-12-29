@@ -52,7 +52,7 @@ pub(super) fn mime(name:&str)->&'static str{
         "odp"=>"application/vnd.oasis.opendocument.presentation","rtf"=>"application/rtf","epub"=>"application/epub+zip",
         "zip"=>"application/zip","7z"=>"application/x-7z-compressed","rar"=>"application/vnd.rar","tar"=>"application/x-tar",
         "gz"|"tgz"=>"application/gzip","bz2"|"tbz2"=>"application/x-bzip2","xz"|"txz"=>"application/x-xz",
-        "apk"=>"application/vnd.android.package-archive","jar"=>"application/java-archive","iso"=>"application/x-iso9660-image",
+        "apk"=>"application/vnd.android.package-archive","apks"=>"application/zip","jar"=>"application/java-archive","iso"=>"application/x-iso9660-image",
         "ttf"=>"font/ttf","otf"=>"font/otf","woff"=>"font/woff","woff2"=>"font/woff2",
         "vcf"=>"text/vcard","ics"=>"text/calendar","gpx"=>"application/gpx+xml","kml"=>"application/vnd.google-earth.kml+xml",
         _=>"application/octet-stream",

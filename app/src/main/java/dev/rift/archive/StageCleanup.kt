@@ -18,7 +18,7 @@ internal object StageCleanup {
     }
     fun prune(cache:File,now:Long):Int {
         var removed=0
-        for(name in listOf("handoff","archives","text")){
+        for(name in listOf("handoff","archives","text","install")){
             val root=File(cache,name).toPath()
             if(!Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS))continue
             runCatching{

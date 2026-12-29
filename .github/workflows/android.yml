@@ -37,6 +37,7 @@ jobs:
           test -n "$GRADLE_HOME"
           bash scripts/test-motion.sh
           bash scripts/test-recent.sh
+          bash scripts/test-install.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Rift-Archive-debug

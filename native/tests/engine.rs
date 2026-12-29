@@ -377,3 +377,19 @@ fn picker_direct_serialization_preserves_contract(){
     call(json!({"op":"picker_cancel","session":"serialization-test","generation":2}));
     fails(json!({"op":"picker_page","session":"serialization-test","generation":2,"offset":0}));
 }
+
+#[test]
+fn apk_and_apks_remain_readable_archives(){
+    let root=tempfile::tempdir().unwrap();let p=root.path();
+    for ext in ["apk","apks"]{
+        let archive=p.join(format!("package.{ext}"));
+        let mut zip=zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        zip.start_file("base.apk",zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"dummy archive member").unwrap();zip.finish().unwrap();
+        assert_eq!(call(json!({"op":"archive_browse","path":archive}))["total"],1);
+        call(json!({"op":"archive_test","path":archive}));
+        let name=format!("extract-{ext}");
+        call(json!({"op":"archive_extract","path":archive,"destination":p,"name":name}));
+        assert_eq!(fs::read(p.join(name).join("base.apk")).unwrap(),b"dummy archive member");
+    }
+}
