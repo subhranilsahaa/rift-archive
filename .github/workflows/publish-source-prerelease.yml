@@ -1,0 +1,38 @@
+name: Publish Rift v0.3.8 source pre-release
+on:
+  push:
+    branches:
+      - 'release/publish-v0.3.8'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET: 'a7e8803815e246ea85c6dddac86320a360254ff3'
+    steps:
+      - name: Publish verified source release
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$TARGET"
+          if gh release view v0.3.8 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to overwrite it.'
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          ## Changes
+          - Swipe-down dismissal now applies only to the ordinary single-item file/folder actions popup. Other sheets retain normal scroll and touch dispatch.
+          - Android 14+ predictive back remains enabled. A stale activity back callback cannot close a root that no longer consumes Back or a window that is not focused.
+          - Recent files uses a bounded platform filesystem snapshot, preserving multiple volumes, unindexed files, date sorting and 256-file pagination without the native date-map request.
+          - Hide the empty-folder message while loading; decode listing responses on the worker.
+          - Existing native engine operations and indexed search remain unchanged.
+
+          ## Validation
+          Android ARM64 and x86_64 debug build, native regression suite, motion policy tests, new Recent listing and dismissal-scope checks passed before updating main. Physical Android device behavior and the original process-exit exception have not been verified.
+
+          ## Distribution
+          This is a **source-only pre-release**. The replacement-certificate APK remains private and is signed with the same local key used for the private v0.3.7 build. The CI debug artifact is not an upgrade-compatible release APK.
+          NOTES
+          gh release create v0.3.8 --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title 'Rift v0.3.8 — Scoped dismissal and listing reliability (source preview)' --prerelease --latest=false --notes-file "$RUNNER_TEMP/notes.md"
