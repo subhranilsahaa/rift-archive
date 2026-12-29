@@ -1,0 +1,29 @@
+name: Prepare Android signature verification tool
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'build/local-signing-tool-*'
+permissions:
+  contents: read
+jobs:
+  signing-tool:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools'
+      - run: |
+          sdkmanager --install 'build-tools;35.0.0'
+          mkdir -p signing-tools
+          cp "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/35.0.0/lib/apksigner.jar" signing-tools/apksigner.jar
+          java -jar signing-tools/apksigner.jar version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Android-apksigner-35.0.0
+          path: signing-tools/apksigner.jar
