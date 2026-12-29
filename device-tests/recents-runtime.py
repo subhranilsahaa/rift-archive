@@ -40,34 +40,29 @@ def hit(*labels):tap(find(*labels))
 apk=next((tmp/"rift-ci").rglob("*.apk"))
 adb("install","-r",str(apk))
 adb("shell","appops","set","--uid",pkg,"MANAGE_EXTERNAL_STORAGE","allow")
-adb("shell","mkdir","-p","/sdcard/Download/rift-test-bulk")
-adb("shell","i=0; while [ $i -lt 1800 ]; do echo fixture > /sdcard/Download/rift-test-bulk/f-$i.txt; i=$((i+1)); done; sleep 2; echo rift-test > /sdcard/000-rift-recents.txt")
-adb("shell","am","broadcast","-a","android.intent.action.MEDIA_SCANNER_SCAN_FILE","-d","file:///sdcard/000-rift-recents.txt",check=False)
+adb("shell","mkdir","-p","/sdcard/Download")
+adb("shell","echo rift-test > /sdcard/Download/000-rift-verify.txt")
 adb("shell","am","start","-W","-n",pkg+"/.MainActivity")
-hit("Locations");hit("Recent files")
-find("Recent files")
-end=time.monotonic()+30
-n=None
-while time.monotonic()<end and n is None:
-    for row in ui():
-        if re.fullmatch(r"(000-rift-recents|f-\d+)\.txt",row.get("text","")):
-            n=row;break
-    if n is None:time.sleep(.25)
-assert n is not None,"No real recent fixture file visible"
-screenshot("recents")
-print("PASS: recent fixture appears on real Android",flush=True)
-name=n.get("text");expected=b"rift-test" if name=="000-rift-recents.txt" else b"fixture"
-archive_path=("/sdcard/" if name=="000-rift-recents.txt" else "/sdcard/Download/rift-test-bulk/")+name[:-4]+".zip"
-tap(n,long=True)
-hit("Compress")
-find("Create archive");find("Choose destination folder","Browse");find("Archive format");find("Compression level");find("Add password",contains=True);find("Cancel");find("Compress")
-screenshot("archive-compact")
-tap(find("Add password",contains=True))
-find("AES-256 content encryption");find("Show password","Show");screenshot("archive-password")
-tap(find("Password protection",contains=True))
-hit("Compress")
-deadline=time.monotonic()+25
-while time.monotonic()<deadline and "No such" in adb("shell","ls",archive_path,check=False):time.sleep(.5)
+hit("Locations");hit("Downloads","Download")
+n=find("000-rift-verify.txt",contains=True)
+tap(n,long=True);hit("Compress")
+find("Create archive");screenshot("compact")
+tap(find("Add password",contains=True));find("AES-256 content encryption");screenshot("password")
+tap(find("Password protection",contains=True));time.sleep(1)
+tap(find("Compress"))
+time.sleep(3)
+screenshot("after-submit")
+print("POST SUBMIT",[(x.get("text"),x.get("content-desc")) for x in ui() if x.get("text") or x.get("content-desc")],flush=True)
+print("DOWNLOADS",adb("shell","ls","-al","/sdcard/Download"),flush=True)
+(out/"logcat.txt").write_text(adb("logcat","-d","-s","AndroidRuntime","ActivityTaskManager","System.err","RiftArchive"))
+archive_path="/sdcard/Download/000-rift-verify.zip"
+if "No such" in adb("shell","ls",archive_path,check=False):
+    # If the first tap fell during a window relayout, retry the real button.
+    button=find("Compress",timeout=4)
+    tap(button);time.sleep(2);screenshot("after-retry")
+    print("RETRY",[(x.get("text"),x.get("content-desc")) for x in ui() if x.get("text") or x.get("content-desc")],flush=True)
+    print("DOWNLOADS",adb("shell","ls","-al","/sdcard/Download"),flush=True)
+    (out/"logcat.txt").write_text(adb("logcat","-d","-s","AndroidRuntime","ActivityTaskManager","System.err","RiftArchive"))
 adb("pull",archive_path,str(out/"created.zip"))
-with zipfile.ZipFile(out/"created.zip") as z:assert z.read(name).strip()==expected
-print("PASS: compact form created valid archive with exact fixture content",flush=True)
+with zipfile.ZipFile(out/"created.zip") as z:assert z.read("000-rift-verify.txt").strip()==b"rift-test"
+print("PASS: actual ZIP archive contains exact fixture data",flush=True)

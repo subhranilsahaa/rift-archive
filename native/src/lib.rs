@@ -237,6 +237,44 @@ fn publish(src:&Path,dst:&Path)->Result<()> {
     fs::remove_file(src)?;
     Ok(())
 }
+// Android shared storage may reject hard links and RENAME_NOREPLACE with
+// EACCES/EPERM. A completed archive can still be safely published by exclusive
+// creation, without ever replacing an existing destination or leaving partial
+// bytes after an I/O failure. The caller's tempfile owns stage cleanup.
+fn copy_completed_archive(src:&Path,dst:&Path)->Result<()> {
+    let mut input=File::open(src)?;
+    let mut out=new_file(dst)?;
+    let result=io::copy(&mut input,&mut out).and_then(|_|out.sync_all());
+    if let Err(err)=result {drop(out);let _=fs::remove_file(dst);return Err(err.into());}
+    Ok(())
+}
+fn publish_completed_archive(src:&Path,dst:&Path)->Result<()> {
+    match publish(src,dst) {
+        Ok(())=>Ok(()),
+        Err(err) if err.downcast_ref::<io::Error>().is_some_and(|e|matches!(e.raw_os_error(),Some(libc::EACCES|libc::EPERM)))=>{
+            copy_completed_archive(src,dst)
+        },
+        Err(err)=>Err(err),
+    }
+}
+#[cfg(test)]
+mod completed_archive_tests {
+    use super::*;
+    #[test]
+    fn exclusive_fallback_preserves_bytes_and_never_overwrites() {
+        let tmp=tempfile::tempdir().unwrap();
+        let src=tmp.path().join("stage");let dst=tmp.path().join("archive.zip");
+        fs::write(&src,b"complete archive").unwrap();
+        copy_completed_archive(&src,&dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(),b"complete archive");
+        fs::write(&src,b"different").unwrap();
+        assert!(copy_completed_archive(&src,&dst).is_err());
+        assert_eq!(fs::read(&dst).unwrap(),b"complete archive");
+        let missing=tmp.path().join("missing");let target=tmp.path().join("not_created.zip");
+        assert!(copy_completed_archive(&missing,&target).is_err());
+        assert!(!target.exists());
+    }
+}
 fn remove(p:&Path)->Result<()> {
     let m = fs::symlink_metadata(p)?;
     if m.is_dir() && !m.file_type().is_symlink() {fs::remove_dir_all(p)?;} else {fs::remove_file(p)?;}
@@ -482,7 +520,7 @@ fn create_archive_with_header(dst:&Path,src:&[PathBuf],password:&str,level:i64,e
         _=>return Err(invalid("Choose ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZ, BZ2 or XZ")),
     }
     stage.as_file().sync_all()?;
-    stage.persist_noclobber(dst).map_err(|e|e.error)?;
+    publish_completed_archive(stage.path(),dst).map_err(|e|io::Error::other(format!("Publish completed archive: {e}")))?;
     Ok(())
 }
 fn execute(v:&Value,elevated:bool)->Result<Value> {
