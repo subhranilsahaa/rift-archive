@@ -8,7 +8,7 @@ import android.widget.*;
 import android.util.Log;
 import java.util.LinkedHashSet;
 public final class CallerActivity extends Activity {
-    TextView status;
+    TextView status; Uri lastUri;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setPadding(24,24,24,24);
         status=new TextView(this);box.addView(status);setContentView(box);
@@ -18,6 +18,8 @@ public final class CallerActivity extends Activity {
         add(box,"Choose any files (Drive allowed)","*/*",true,false);
         Button saf=new Button(this);saf.setText("Choose via system Files");box.addView(saf);
         saf.setOnClickListener(v->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_LOCAL_ONLY,true);startActivityForResult(i,11);});
+        Button reopen=new Button(this);reopen.setText("Reopen selected document");box.addView(reopen);
+        reopen.setOnClickListener(v->{try(var in=getContentResolver().openInputStream(lastUri)){if(in==null)throw new Exception("no stream");in.read();status.setText("SELECTED READ ALLOWED");}catch(Exception x){status.setText("SELECTED READ DENIED");}});
         Button probe=new Button(this);probe.setText("Test ungranted URI");box.addView(probe);
         probe.setOnClickListener(v->{try(var in=getContentResolver().openInputStream(android.provider.DocumentsContract.buildDocumentUri("dev.rift.archive.documents","primary:Download/RiftSafSecret.txt"))){status.setText("UNGRANTED READ ALLOWED");}catch(Exception x){status.setText("UNGRANTED READ DENIED");Log.i("RiftCaller","UNGRANTED READ DENIED");}});
     }
@@ -34,6 +36,7 @@ public final class CallerActivity extends Activity {
         if(result!=RESULT_OK||data==null){status.setText("CANCELLED");Log.i("RiftCaller","CANCELLED");return;}
         LinkedHashSet<Uri> uris=new LinkedHashSet<>();if(data.getData()!=null)uris.add(data.getData());
         ClipData clip=data.getClipData();if(clip!=null)for(int n=0;n<clip.getItemCount();n++)if(clip.getItemAt(n).getUri()!=null)uris.add(clip.getItemAt(n).getUri());
+        if(req==11&&!uris.isEmpty())lastUri=uris.iterator().next();
         int readable=0,readOnly=0;
         for(Uri u:uris){
             try(var in=getContentResolver().openInputStream(u)){if(in!=null){in.read();readable++;}}catch(Exception e){Log.e("RiftCaller","READ FAILED",e);}
