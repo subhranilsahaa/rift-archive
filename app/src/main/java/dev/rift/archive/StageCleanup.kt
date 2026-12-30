@@ -13,13 +13,13 @@ import java.util.UUID
 internal object StageCleanup {
     const val TTL=24*60*60*1000L
     private val started=java.util.concurrent.atomic.AtomicBoolean(false)
-    fun schedule(cache:File){
-        if(started.compareAndSet(false,true))Thread({prune(cache,System.currentTimeMillis())},"rift-stage-cleanup").apply{isDaemon=true;start()}
+    fun schedule(cache:File,externalStage:File?=null){
+        if(started.compareAndSet(false,true))Thread({prune(cache,System.currentTimeMillis(),externalStage)},"rift-stage-cleanup").apply{isDaemon=true;start()}
     }
-    fun prune(cache:File,now:Long):Int {
+    fun prune(cache:File,now:Long,externalStage:File?=null):Int {
         var removed=0
-        for(name in listOf("handoff","archives","text","install")){
-            val root=File(cache,name).toPath()
+        for(folder in listOf("handoff","archives","text","install","archive-edits").map{File(cache,it)}+listOfNotNull(externalStage)){
+            val root=folder.toPath()
             if(!Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS))continue
             runCatching{
                 Files.newDirectoryStream(root).use{children->for(child in children){

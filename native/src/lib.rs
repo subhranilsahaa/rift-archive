@@ -172,6 +172,12 @@ fn paths(v: &Value, elevated: bool) -> Result<Vec<PathBuf>> {
     }
     Ok(out)
 }
+// Path::starts_with compares components, not string prefixes. Only selected
+// ancestor directories can subsume descendants; canonical paths are checked first.
+fn collapse_paths(paths:Vec<PathBuf>)->Vec<PathBuf>{
+    let folders:Vec<_>=paths.iter().filter(|p|p.is_dir()).cloned().collect();
+    paths.into_iter().filter(|p|!folders.iter().any(|d|d!=p&&p.starts_with(d))).collect()
+}
 fn walk(p: &Path, relative: &Path, out: &mut Vec<(PathBuf,PathBuf,Metadata)>, depth:usize) -> Result<()> {
     if depth > 100 || out.len() >= MAX_ENTRIES {return Err(invalid("Directory is too large or deeply nested"));}
     let m = not_link(p)?;
@@ -196,7 +202,8 @@ fn entries(src: &[PathBuf]) -> Result<Vec<(PathBuf,PathBuf,Metadata)>> {
     Ok(out)
 }
 fn new_file(p:&Path)->Result<File> {Ok(OpenOptions::new().create_new(true).write(true).open(p)?)}
-fn copy_one(src:&Path,dst:&Path)->Result<()> {
+fn copy_one(src:&Path,dst:&Path)->Result<()> {copy_tree(src,dst,false)}
+fn copy_tree(src:&Path,dst:&Path,verify:bool)->Result<()> {
     if dst.starts_with(src) {return Err(invalid("Cannot copy a folder into itself"));}
     let mut tree = Vec::new();
     walk(src,Path::new(""),&mut tree,0)?;
@@ -206,21 +213,48 @@ fn copy_one(src:&Path,dst:&Path)->Result<()> {
     for (p,r,m) in tree {
         let dest = if r.as_os_str().is_empty() {payload.clone()} else {payload.join(r)};
         if m.is_dir() {fs::create_dir(&dest)?;}
-        else {io::copy(&mut File::open(p)?,&mut new_file(&dest)?)?;}
+        else {
+            let mut input=File::open(&p)?;
+            let mut out=new_file(&dest)?;
+            let copied=io::copy(&mut input,&mut out)?;
+            if verify {
+                out.sync_all()?;
+                if copied!=m.len()||fs::metadata(&p)?.len()!=copied||hash_file(&p)?!=hash_file(&dest)?{
+                    return Err(invalid("Source changed while copying; originals retained"));
+                }
+            }
+        }
     }
-    publish(&payload,dst)
+    publish(&payload,dst)?;
+    Ok(())
 }
-fn publish(src:&Path,dst:&Path)->Result<()> {
-    // RENAME_NOREPLACE on Linux/Android protects against a concurrent destination creation.
+fn hash_file(path:&Path)->Result<String>{
+    use sha2::{Digest,Sha256};
+    let mut input=File::open(path)?;let mut digest=Sha256::new();
+    let mut buf=[0u8;64*1024];
+    loop{let n=input.read(&mut buf)?;if n==0{break;}digest.update(&buf[..n]);}
+    Ok(format!("{:x}",digest.finalize()))
+}
+// Atomic rename only. There is deliberately NO recursive delete fallback on a
+// live source: an open writer can add/modify data after any comparison.
+fn rename_noreplace(src:&Path,dst:&Path)->io::Result<()>{
     #[cfg(any(target_os="linux", target_os="android"))]
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
-        let a = CString::new(src.as_os_str().as_bytes())?;
-        let b = CString::new(dst.as_os_str().as_bytes())?;
-        let result = unsafe {libc::syscall(libc::SYS_renameat2,libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),1u32)};
-        if result == 0 {return Ok(());}
-        let err = io::Error::last_os_error();
-        if !matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)) {return Err(err.into());}
+        let a=CString::new(src.as_os_str().as_bytes()).map_err(|_|io::Error::new(io::ErrorKind::InvalidInput,"Invalid source path"))?;
+        let b=CString::new(dst.as_os_str().as_bytes()).map_err(|_|io::Error::new(io::ErrorKind::InvalidInput,"Invalid destination path"))?;
+        let result=unsafe{libc::syscall(libc::SYS_renameat2,libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),1u32)};
+        if result==0{return Ok(());}
+        Err(io::Error::last_os_error())
+    }
+    #[cfg(not(any(target_os="linux", target_os="android")))]
+    {let _=(src,dst);Err(io::Error::from_raw_os_error(libc::ENOSYS))}
+}
+fn publish(src:&Path,dst:&Path)->Result<()> {
+    match rename_noreplace(src,dst){
+        Ok(())=>return Ok(()),
+        Err(err) if matches!(err.raw_os_error(),Some(libc::ENOSYS|libc::EINVAL|libc::EOPNOTSUPP))=>{},
+        Err(err)=>return Err(err.into()),
     }
     // On filesystems without renameat2, use a new destination and never overwrite.
     if not_link(src)?.is_dir() {
@@ -232,8 +266,9 @@ fn publish(src:&Path,dst:&Path)->Result<()> {
         })();
         return result;
     }
-    let mut out = new_file(dst)?;
-    if let Err(e) = io::copy(&mut File::open(src)?,&mut out) {let _=fs::remove_file(dst);return Err(e.into());}
+    let mut input=File::open(src)?;
+    let mut out=new_file(dst)?;
+    if let Err(e)=io::copy(&mut input,&mut out).and_then(|_|out.sync_all()){drop(out);let _=fs::remove_file(dst);return Err(e.into());}
     fs::remove_file(src)?;
     Ok(())
 }
@@ -550,14 +585,17 @@ fn execute(v:&Value,elevated:bool)->Result<Value> {
             Ok(json!({}))
         },
         "delete"=>{
-            let src=paths(v,elevated)?;
+            let src=collapse_paths(paths(v,elevated)?);
             for p in &src{mutable_path(p,elevated)?;}
-            for p in &src{remove(p)?;}
-            Ok(json!({"count":src.len()}))
+            let mut committed=Vec::new();let mut failures=Vec::new();
+            for p in &src{
+                match remove(p){Ok(())=>committed.push(p),Err(e)=>failures.push(json!({"path":p,"error":e.to_string()}))}
+            }
+            Ok(json!({"count":committed.len(),"committed":committed,"failures":failures}))
         },
         "copy"|"move"=>{
             let dst=required_path(v,"path",elevated)?;
-            let src=paths(v,elevated)?;
+            let src=collapse_paths(paths(v,elevated)?);
             let mut plan=Vec::new();
             let mut names=HashSet::new();
             for p in &src {
@@ -568,22 +606,32 @@ fn execute(v:&Value,elevated:bool)->Result<Value> {
                 if dest.starts_with(p){return Err(invalid("Cannot copy or move into itself"));}
                 plan.push((p,dest));
             }
+            let mut committed=Vec::new();let mut retained=Vec::new();let mut failures=Vec::new();
             for (p,d) in plan {
-                if v["op"]=="move" {
-                    if let Err(e)=publish(p,&d) {
-                        if e.downcast_ref::<io::Error>().and_then(|e|e.raw_os_error())==Some(libc::EXDEV){copy_one(p,&d)?;remove(p)?;}
-                        else{return Err(e);}
+                let result=if v["op"]=="move" {
+                    match rename_noreplace(p,&d){
+                        Ok(())=>Ok(false),
+                        // No atomic move available: preserve the original even
+                        // after a verified copy. Another writer may still hold
+                        // the original open; deleting it cannot be made safe.
+                        Err(e) if matches!(e.raw_os_error(),Some(libc::EXDEV|libc::ENOSYS|libc::EINVAL|libc::EOPNOTSUPP|libc::EACCES|libc::EPERM))=>
+                            copy_tree(p,&d,true).map(|_|true),
+                        Err(e)=>Err(e.into()),
                     }
-                } else {copy_one(p,&d)?;}
+                } else {copy_one(p,&d).map(|_|false)};
+                match result{
+                    Ok(keep)=>{committed.push(p);if keep{retained.push(p);}},
+                    Err(e)=>failures.push(json!({"path":p,"error":e.to_string()})),
+                }
             }
-            Ok(json!({"count":src.len()}))
+            Ok(json!({"count":committed.len(),"committed":committed,"retained":retained,"failures":failures}))
         },
         "archive_list"=>list_archive(&required_path(v,"path",elevated)?,optional(v,"password"),v),
         "archive_test"=>{read_archive(&required_path(v,"path",elevated)?,optional(v,"password"),None)?;Ok(json!({}))},
         "archive_create"=>{
             let parent=required_path(v,"path",elevated)?;
             let dst=safe_target(&parent,string(v,"name")?)?;
-            create_archive(&dst,&paths(v,elevated)?,optional(v,"password"),v["level"].as_i64().unwrap_or(6))?;
+            create_archive(&dst,&collapse_paths(paths(v,elevated)?),optional(v,"password"),v["level"].as_i64().unwrap_or(6))?;
             Ok(json!({"path":dst}))
         },
         "archive_extract"=>{

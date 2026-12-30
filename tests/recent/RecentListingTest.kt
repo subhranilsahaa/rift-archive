@@ -53,6 +53,10 @@ fun main(){
         val all=RecentListing.scan(volumes,false,dates,onFirst={firstPage=it})
         verify(firstPage?.total==32&&all.total==603,"Fallback publishes before complete walk")
         verify(RecentListing.scan(volumes,false,dates,accept={it.name.endsWith(".jpg")}).total==1,"MIME-filtered scan")
+        var sparseFirst=0
+        RecentListing.scan(volumes,false,dates,accept={it.name.endsWith(".jpg")},firstBatchSize=1,onFirst={sparseFirst=it.total})
+        verify(sparseFirst==1,"Sparse filter publishes its first match")
+        verify(page.rows.all{all.indexOf(it.path)>=0},"Snapshot uses stable path lookup")
         val p1=all.page(0);val p2=all.page(p1.nextOffset);val p3=all.page(p2.nextOffset);val p4=all.page(p3.nextOffset)
         verify(p1.rows.size==256&&p2.rows.size==256&&p3.rows.size==91&&p4.rows.isEmpty(),"256-row paging, no lost final page")
         verify((p1.rows+p2.rows+p3.rows).map{it.path}.toSet().size==603,"No duplicate or missing page rows")

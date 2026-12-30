@@ -25,9 +25,14 @@ internal object RecentListing {
     }
     data class Page(val rows:List<Row>,val nextOffset:Int,val total:Int,val truncated:Boolean)
     class Snapshot internal constructor(private val rows:List<Row>,private val truncated:Boolean){
+        private val ranks=rows.withIndex().associate{it.value.path to it.index}
         val total:Int get()=rows.size
         fun prefix(count:Int)=rows.take(count.coerceAtLeast(0))
-        fun indexOf(path:String)=rows.indexOfFirst{it.path==path}
+        fun indexOf(path:String)=ranks[path]?:-1
+        fun sorted(sort:String,descending:Boolean):Snapshot{
+            val comparator=when(sort){"name"->compareBy<Row>{it.sortName};"date"->compareBy<Row>{it.modified};"size"->compareBy<Row>{it.size};else->return this}
+            return Snapshot(rows.sortedWith((if(descending)comparator.reversed() else comparator).thenBy{it.path}),truncated)
+        }
         fun filtered(accept:(Row)->Boolean)=Snapshot(rows.filter(accept),truncated)
         fun including(other:Snapshot)=Snapshot((rows+other.rows).distinctBy{it.path}.sortedWith(order),truncated)
         fun incomplete()=Snapshot(rows,true)
@@ -68,7 +73,7 @@ internal object RecentListing {
         return Snapshot(rows.sortedWith(order),false)
     }
     fun scan(roots:List<String>,hidden:Boolean,addedDates:Map<String,Long>,
-             limit:Int=MAX_ENTRIES,cancelled:()->Boolean={false},accept:(Row)->Boolean={true},onFirst:(Snapshot)->Unit={}):Snapshot{
+             limit:Int=MAX_ENTRIES,cancelled:()->Boolean={false},accept:(Row)->Boolean={true},firstBatchSize:Int=32,onFirst:(Snapshot)->Unit={}):Snapshot{
         require(limit in 1..MAX_ENTRIES)
         data class Folder(val path:Path,val depth:Int,val root:Path)
         val queue=ArrayDeque<Folder>()
@@ -107,7 +112,7 @@ internal object RecentListing {
                         val fullPath=path.toString()
                         val row=Row(name,fullPath,metadata.size(),modified,maxOf(created,addedDates[fullPath]?:0))
                         if(accept(row))rows.add(row)
-                        if(!sentFirst&&rows.size>=32){sentFirst=true;onFirst(Snapshot(rows.sortedWith(order),false))}
+                        if(!sentFirst&&rows.size>=firstBatchSize){sentFirst=true;onFirst(Snapshot(rows.sortedWith(order),false))}
                     }
                 }
             }catch(_:DirectoryIteratorException){truncated=true}catch(_:IOException){truncated=true}catch(_:SecurityException){truncated=true}

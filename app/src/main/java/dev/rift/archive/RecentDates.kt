@@ -25,8 +25,8 @@ object RecentDates{
         val result=query(context,cancel,10_000)
         return java.util.Collections.unmodifiableMap(result).also{cached=now to it}
     }
-    internal fun preview(context:Context,cancel:CancellationSignal):Map<String,Long> = query(context,cancel,512)
-    private fun query(context:Context,cancel:CancellationSignal?,limit:Int):Map<String,Long>{
+    internal fun preview(context:Context,cancel:CancellationSignal,mimeTypes:List<String> = listOf("*/*")):Map<String,Long> = query(context,cancel,512,mimeTypes)
+    private fun query(context:Context,cancel:CancellationSignal?,limit:Int,mimeTypes:List<String> = listOf("*/*")):Map<String,Long>{
         val result=LinkedHashMap<String,Long>()
         try{
             val uri=MediaStore.Files.getContentUri("external")
@@ -36,6 +36,10 @@ object RecentDates{
                     putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS,arrayOf(MediaStore.MediaColumns.DATE_ADDED))
                     putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION,ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
                     putInt(ContentResolver.QUERY_ARG_LIMIT,limit)
+                    if(mimeTypes.isNotEmpty()&&mimeTypes.none{it=="*/*"}){
+                        putString(ContentResolver.QUERY_ARG_SQL_SELECTION,mimeTypes.joinToString(" OR "){if(it.endsWith("/*"))"mime_type LIKE ?" else "mime_type = ?"})
+                        putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,mimeTypes.map{if(it.endsWith("/*"))it.removeSuffix("*")+"%" else it}.toTypedArray())
+                    }
                 }
                 context.contentResolver.query(uri,projection,args,cancel)
             }else context.contentResolver.query(uri,projection,null,null,"date_added DESC",cancel)

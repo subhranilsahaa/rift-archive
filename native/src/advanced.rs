@@ -131,7 +131,10 @@ pub(super) fn edit(v:&Value,elevated:bool)->Result<Value>{
         }
     }
     let output_pass=if encrypted||header_encrypted{pass}else{""};
-    let stage=tempfile::Builder::new().prefix(".rift-edit-").tempdir_in(p.parent().unwrap())?;
+    let workspace=v.get("workspace").and_then(Value::as_str).map(PathBuf::from);
+    #[cfg(target_os="android")]
+    if workspace.is_none(){return Err(invalid("Private archive workspace required"));}
+    let stage=tempfile::Builder::new().prefix(".rift-edit-").tempdir_in(workspace.as_deref().unwrap_or(p.parent().unwrap()))?;
     let workspace=stage.path().join("contents");fs::create_dir(&workspace)?;
     read_archive(&p,pass,Some(&workspace))?;
     match string(v,"action")?{
@@ -145,40 +148,106 @@ pub(super) fn edit(v:&Value,elevated:bool)->Result<Value>{
     let replacement=stage.path().join(format!("replacement.{ext}"));
     create_archive_with_header(&replacement,&sources,output_pass,6,header_encrypted)?;
     read_archive(&replacement,output_pass,None)?;
+    let mut staged=tempfile::NamedTempFile::new_in(p.parent().unwrap())?;
+    io::copy(&mut File::open(&replacement)?,staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    if hash_file(&replacement)?!=hash_file(staged.path())?{return Err(invalid("Replacement verification failed"));}
     let saved=backup(&p)?;
-    fs::rename(&replacement,&p)?;
+    fs::rename(staged.path(),&p)?;
     Ok(json!({"path":p,"backup":saved}))
 }
+// A Rift split set is self-verifying. External raw sets remain supported only
+// after an explicit acknowledgement that a missing final part is unknowable.
 pub(super) fn split(v:&Value,elevated:bool)->Result<Value>{
+    use sha2::{Digest,Sha256};
     let p=required_path(v,"path",elevated)?;
     let n=v["bytes"].as_u64().ok_or_else(||invalid("Missing part size"))?;
     if n<1||!p.is_file(){return Err(invalid("Choose a file and valid part size"));}
-    let len=fs::metadata(&p)?.len();
-    let count=len.div_ceil(n).max(1);
+    let initial=fs::metadata(&p)?;let len=initial.len();let count=len.div_ceil(n).max(1);
     if count>999{return Err(invalid("Maximum 999 parts"));}
     let parent=p.parent().unwrap();
     let base=p.file_name().and_then(|x|x.to_str()).ok_or_else(||invalid("Invalid filename"))?;
     let dst=safe_target(parent,&format!("{base}.parts"))?;
     let stage=tempfile::Builder::new().prefix(".rift-split-").tempdir_in(parent)?;
-    let mut input=File::open(&p)?;
-    for i in 1..=count{let mut out=new_file(&stage.path().join(format!("{base}.{i:03}")))?;io::copy(&mut (&mut input).take(n),&mut out)?;out.sync_all()?;}
+    let mut input=File::open(&p)?;let mut whole=Sha256::new();let mut parts=Vec::new();let mut buf=[0u8;64*1024];
+    let mut total=0u64;
+    for i in 1..=count{
+        let expected=n.min(len-total);let mut out=new_file(&stage.path().join(format!("{base}.{i:03}")))?;
+        let mut part=Sha256::new();let mut read=0u64;
+        while read<expected{
+            let cap=(expected-read).min(buf.len() as u64) as usize;
+            let got=input.read(&mut buf[..cap])?;
+            if got==0{return Err(invalid("Source shortened during split"));}
+            out.write_all(&buf[..got])?;whole.update(&buf[..got]);part.update(&buf[..got]);read+=got as u64;
+        }
+        out.sync_all()?;total+=read;
+        parts.push(json!({"index":i,"size":read,"sha256":format!("{:x}",part.finalize())}));
+    }
+    if input.read(&mut buf[..1])?!=0||total!=len||fs::metadata(&p)?.len()!=len||fs::metadata(&p)?.modified().ok()!=initial.modified().ok(){
+        return Err(invalid("Source changed during split"));
+    }
+    let digest=format!("{:x}",whole.finalize());
+    if hash_file(&p)?!=digest{return Err(invalid("Source content changed during split"));}
+    let manifest=json!({"version":1,"base":base,"size":len,"count":count,"sha256":digest,"parts":parts});
+    let mut out=new_file(&stage.path().join(format!("{base}.rift-split.json")))?;
+    serde_json::to_writer(&mut out,&manifest)?;out.sync_all()?;drop(out);
     publish(stage.path(),&dst)?;
-    Ok(json!({"path":dst,"count":count}))
+    Ok(json!({"path":dst,"count":count,"verified":true}))
 }
 pub(super) fn join(v:&Value,elevated:bool)->Result<Value>{
+    use sha2::{Digest,Sha256};
     let p=required_path(v,"path",elevated)?;
     let name=p.file_name().and_then(|x|x.to_str()).ok_or_else(||invalid("Invalid filename"))?;
     let base=name.strip_suffix(".001").ok_or_else(||invalid("Select the first .001 part"))?;
     let parent=p.parent().unwrap();
     let mut parts=BTreeMap::new();
-    for e in fs::read_dir(parent)?{let q=e?.path();let n=q.file_name().unwrap().to_string_lossy();if let Some(s)=n.strip_prefix(&format!("{base}.")){if s.len()==3&&s.bytes().all(|b|b.is_ascii_digit()){let i=s.parse::<usize>()?;if i==0{return Err(invalid("Invalid part number"));}not_link(&q)?;parts.insert(i,q);}}}
-    let first=fs::metadata(&p)?.len();
-    let last=parts.len();
+    let prefix=format!("{base}.");
+    for e in fs::read_dir(parent)?{let q=e?.path();let n=q.file_name().unwrap().to_string_lossy();if let Some(s)=n.strip_prefix(&prefix){if s.len()==3&&s.bytes().all(|b|b.is_ascii_digit()){let i=s.parse::<usize>()?;if i==0{return Err(invalid("Invalid part number"));}not_link(&q)?;parts.insert(i,q);}}}
+    let manifest_path=parent.join(format!("{base}.rift-split.json"));
+    let manifest=match fs::symlink_metadata(&manifest_path){
+        Ok(m)=>{
+            if !m.is_file()||m.file_type().is_symlink()||m.len()>256*1024{return Err(invalid("Invalid split manifest"));}
+            let v:Value=serde_json::from_reader(File::open(&manifest_path)?)?;
+            if v["version"]!=1||v["base"]!=base{return Err(invalid("Split manifest does not match selected parts"));}
+            let count=v["count"].as_u64().filter(|n|*n>=1&&*n<=999).ok_or_else(||invalid("Invalid part count"))? as usize;
+            if count!=parts.len()||v["parts"].as_array().map(|a|a.len())!=Some(count){return Err(invalid("Missing or extra split parts"));}
+            Some(v)
+        },
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>{
+            if v["allow_unverified"]!=true{return Err(invalid("No Rift manifest. Completeness cannot be verified; explicitly confirm raw join."));}
+            None
+        },
+        Err(e)=>return Err(e.into()),
+    };
+    let first=fs::metadata(&p)?.len();let last=parts.len();
+    if last==0{return Err(invalid("No split parts"));}
     let dst=safe_target(parent,base)?;
     let mut stage=tempfile::Builder::new().prefix(".rift-join-").tempfile_in(parent)?;
-    for i in 1..=last{let q=parts.get(&i).ok_or_else(||invalid("Missing split part"))?;let m=not_link(q)?;if !m.is_file()||m.len()>first||(i<last&&m.len()!=first){return Err(invalid("Inconsistent split part size"));}io::copy(&mut File::open(q)?,stage.as_file_mut())?;}
-    stage.as_file().sync_all()?;stage.persist_noclobber(&dst).map_err(|e|e.error)?;
-    Ok(json!({"path":dst,"count":last}))
+    let mut whole=Sha256::new();let mut buf=[0u8;64*1024];let mut total=0u64;
+    for i in 1..=last{
+        let q=parts.get(&i).ok_or_else(||invalid("Missing split part"))?;
+        let m=not_link(q)?;
+        if !m.is_file()||m.len()>first||(i<last&&m.len()!=first){return Err(invalid("Inconsistent split part size"));}
+        let mut input=File::open(q)?;let mut part=Sha256::new();let mut read=0u64;
+        loop{let n=input.read(&mut buf)?;if n==0{break;}
+            read=read.checked_add(n as u64).ok_or_else(||invalid("Part size overflow"))?;
+            if read>m.len(){return Err(invalid("Split part changed during join"));}
+            stage.as_file_mut().write_all(&buf[..n])?;whole.update(&buf[..n]);part.update(&buf[..n]);
+        }
+        if read!=m.len(){return Err(invalid("Split part changed during join"));}
+        if let Some(v)=&manifest{
+            let entry=&v["parts"][i-1];
+            if entry["index"]!=i||entry["size"]!=read||entry["sha256"]!=format!("{:x}",part.finalize()){
+                return Err(invalid(format!("Part {i:03} failed checksum verification")));
+            }
+        }
+        total=total.checked_add(read).ok_or_else(||invalid("Joined size overflow"))?;
+    }
+    if let Some(v)=&manifest{
+        if v["size"]!=total||v["sha256"]!=format!("{:x}",whole.finalize()){return Err(invalid("Joined manifest checksum or size mismatch"));}
+    }
+    stage.as_file().sync_all()?;publish_completed_archive(stage.path(),&dst)?;
+    Ok(json!({"path":dst,"count":last,"verified":manifest.is_some(),"bytes":total}))
 }
 pub(super) fn text_file(v:&Value,elevated:bool)->Result<Value>{
     let p=required_path(v,"path",elevated)?;

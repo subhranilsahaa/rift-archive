@@ -26,7 +26,7 @@ object RiftTheme {
         val soft=if(dark)tone(android.R.color.system_accent1_800,c("#273657")) else tone(android.R.color.system_accent1_100,c("#E8EDFF"))
         val bg=if(black)Color.BLACK else if(dark)tone(android.R.color.system_neutral1_900,c("#111723")) else tone(android.R.color.system_neutral1_50,c("#F5F7FC"))
         val surface=if(black)c("#101010") else if(dark)tone(android.R.color.system_neutral1_800,c("#192232")) else Color.WHITE
-        return RiftPalette(dark,black,bg,surface,if(dark)c("#F1F3F9")else c("#172338"),if(dark)c("#AAB2BF")else c("#68758B"),if(black)c("#222222")else if(dark)c("#2C394E")else c("#E3E8F1"),accent,soft,if(dark)c("#111723")else Color.WHITE)
+        return RiftPalette(dark,black,bg,surface,if(dark)c("#F1F3F9")else c("#172338"),if(dark)c("#AAB2BF")else c("#56647A"),if(black)c("#222222")else if(dark)c("#2C394E")else c("#E3E8F1"),accent,soft,if(dark)c("#111723")else Color.WHITE)
     }
     fun beforeCreate(activity:Activity){
         val p=palette(activity);val monet=Build.VERSION.SDK_INT>=31&&prefs(activity).getBoolean("monet",false)

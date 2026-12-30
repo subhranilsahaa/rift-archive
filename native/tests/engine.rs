@@ -90,7 +90,11 @@ fn optional_rar_fixture() {
 fn optional_apk_fixture() {
     let Ok(path)=std::env::var("RIFT_APK_FIXTURE") else{return;};
     let rows=call(json!({"op":"archive_list","path":path}));
-    assert!(rows["total"].as_i64().unwrap()>400);
+    assert!(rows["total"].as_i64().unwrap()>0);
+    let dest=tempfile::tempdir().unwrap();
+    call(json!({"op":"archive_extract","path":path,"destination":dest.path(),"name":"apk","members":["AndroidManifest.xml"]}));
+    let manifest=fs::read(dest.path().join("apk/AndroidManifest.xml")).unwrap();
+    assert!(manifest.len()>8);assert_eq!(&manifest[..4],&[3,0,8,0]);
     call(json!({"op":"archive_test","path":path}));
 }
 
@@ -392,4 +396,51 @@ fn apk_and_apks_remain_readable_archives(){
         call(json!({"op":"archive_extract","path":archive,"destination":p,"name":name}));
         assert_eq!(fs::read(p.join(name).join("base.apk")).unwrap(),b"dummy archive member");
     }
+}
+
+#[test]
+fn split_manifest_detects_missing_tail_extra_and_corruption(){
+    let root=tempfile::tempdir().unwrap();let p=root.path();
+    let src=p.join("bytes");fs::write(&src,b"abcdefghij").unwrap();
+    call(json!({"op":"split","path":src,"bytes":4}));
+    let parts=p.join("bytes.parts");let first=parts.join("bytes.001");let tail=parts.join("bytes.003");
+    fs::remove_file(&tail).unwrap();
+    fails(json!({"op":"join","path":first}));assert!(!parts.join("bytes").exists());
+    fs::write(&tail,b"ij").unwrap();
+    fs::write(parts.join("bytes.004"),b"x").unwrap();
+    fails(json!({"op":"join","path":first}));
+    fs::remove_file(parts.join("bytes.004")).unwrap();
+    fs::write(&first,b"xxxx").unwrap();
+    fails(json!({"op":"join","path":first}));
+    fs::write(&first,b"abcd").unwrap();
+    let joined=call(json!({"op":"join","path":first}));
+    assert_eq!(joined["verified"],true);assert_eq!(fs::read(parts.join("bytes")).unwrap(),b"abcdefghij");
+    fs::remove_file(parts.join("bytes")).unwrap();
+    fs::remove_file(parts.join("bytes.rift-split.json")).unwrap();
+    fails(json!({"op":"join","path":first}));
+    assert_eq!(call(json!({"op":"join","path":first,"allow_unverified":true}))["verified"],false);
+    let empty=p.join("empty");fs::write(&empty,b"").unwrap();call(json!({"op":"split","path":empty,"bytes":4}));
+    assert_eq!(call(json!({"op":"join","path":p.join("empty.parts/empty.001")}))["bytes"],0);
+}
+#[test]
+fn overlapping_batch_paths_are_processed_once(){
+    let root=tempfile::tempdir().unwrap();let p=root.path();let src=p.join("source");let dst=p.join("destination");
+    fs::create_dir_all(src.join("nested")).unwrap();fs::create_dir(&dst).unwrap();
+    let f=src.join("nested/a");fs::write(&f,b"x").unwrap();
+    let moved=call(json!({"op":"move","paths":[f,src],"path":dst}));assert_eq!(moved["count"],1);assert_eq!(moved["failures"],json!([]));
+    assert!(!src.exists());assert_eq!(fs::read(dst.join("source/nested/a")).unwrap(),b"x");
+    let deleted=call(json!({"op":"delete","paths":[dst.join("source"),dst.join("source/nested/a")]}));
+    assert_eq!(deleted["count"],1);assert_eq!(deleted["failures"],json!([]));
+}
+#[cfg(target_os="linux")]
+#[test]
+fn cross_volume_move_copies_but_retains_original(){
+    use std::os::unix::fs::MetadataExt;
+    let root=tempfile::tempdir().unwrap();let dst=tempfile::tempdir_in("/dev/shm").unwrap();
+    assert_ne!(fs::metadata(root.path()).unwrap().dev(),fs::metadata(dst.path()).unwrap().dev());
+    let src=root.path().join("source");fs::create_dir(&src).unwrap();fs::write(src.join("data"),b"important").unwrap();
+    let result=call(json!({"op":"move","paths":[src],"path":dst.path()}));
+    assert_eq!(result["count"],1);assert_eq!(result["retained"],json!([src]));assert_eq!(result["failures"],json!([]));
+    assert_eq!(fs::read(src.join("data")).unwrap(),b"important");
+    assert_eq!(fs::read(dst.path().join("source/data")).unwrap(),b"important");
 }

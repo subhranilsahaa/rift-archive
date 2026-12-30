@@ -396,10 +396,11 @@ class PickerActivity:Activity(){
         }
     private fun loadRecent(gen:Long,vols:List<String>,showHidden:Boolean,cancellation:CancellationSignal,place:MotionPlace){
         recentVolumes=vols
-        val requestedTypes=types.toList()
+        val requestedTypes=types.toList();val requestedSort=sort;val requestedDescending=descending
         job=reader.submit{
             try{
-                RecentPipeline.load(this,vols,showHidden,cancellation,accept={PickerContract.matches(PickerContract.recentMime(it.name,requestedTypes),requestedTypes)}){snapshot,complete->
+                RecentPipeline.load(this,vols,showHidden,cancellation,mimeTypes=requestedTypes,accept={PickerContract.matches(PickerContract.recentMime(it.name,requestedTypes),requestedTypes)}){rawSnapshot,complete->
+                    val snapshot=rawSnapshot.sorted(requestedSort,requestedDescending)
                     runOnUiThread{
                         if(serial.get()!=gen||isDestroyed||isFinishing||!recent||lastQuery.isNotBlank()||tree!=null)return@runOnUiThread
                         val pos=list.firstVisiblePosition;val anchor=if(pos>0)rows.getOrNull(pos)?.id else null;val top=list.getChildAt(0)?.top?:0
@@ -492,7 +493,7 @@ class PickerActivity:Activity(){
     }
     private fun showRecent(){
         if(foldersOnly)return
-        tree=null;treeStack.clear();recent=true;category="";recursive=true;clearSearch();reload()
+        tree=null;treeStack.clear();recent=true;category="";recursive=true;sort="recent";descending=true;clearSearch();reload()
     }
     private fun up(){
         if(tree!=null){if(treeStack.size>1){treeStack.removeAt(treeStack.lastIndex);clearSearch();reload()}else locations();return}
@@ -550,8 +551,8 @@ class PickerActivity:Activity(){
     private fun sortDialog(){
         val choices=arrayOf("Name A–Z","Name Z–A","Newest modified","Oldest modified","Largest size","Smallest size","Recently added")
         val selected=when(sort){"name"->if(descending)1 else 0;"date"->if(descending)2 else 3;"size"->if(descending)4 else 5;else->6}
-        AlertDialog.Builder(this).setTitle("Sort by").setSingleChoiceItems(choices,if(recent)6 else selected){d,i->
-            d.dismiss();if(recent){recent=false;recursive=true;current=root}
+        AlertDialog.Builder(this).setTitle("Sort by").setSingleChoiceItems(choices,selected){d,i->
+            d.dismiss()
             sort=when(i){0,1->"name";2,3->"date";4,5->"size";else->"recent"}
             descending=i in listOf(1,2,4,6);pickerPrefs.edit().putString("sort",sort).putBoolean("descending",descending).apply();reload()
         }.setNegativeButton("Cancel",null).show()

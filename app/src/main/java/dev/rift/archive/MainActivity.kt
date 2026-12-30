@@ -155,7 +155,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         RiftTheme.beforeCreate(this)
         super.onCreate(savedInstanceState)
-        StageCleanup.schedule(cacheDir)
+        StageCleanup.schedule(cacheDir,if(Build.VERSION.SDK_INT>=30)getExternalFilesDir("archive-stage") else null)
         val colors=RiftTheme.palette(this);RiftTheme.apply(this,colors)
         dark=colors.dark;bg=colors.bg;surface=colors.surface;ink=colors.ink;muted=colors.muted;line=colors.line;accent=colors.accent;accentSoft=colors.accentSoft;onAccent=colors.onAccent
         hidden=preferences.getBoolean("hidden",false);sort=preferences.getString("sort","name")?:"name"
@@ -202,7 +202,7 @@ class MainActivity : Activity() {
         if(pausedAt>0&&!busy&&!elevated){
             val elapsed=android.os.SystemClock.elapsedRealtime()-pausedAt
             if(elapsed>30_000){runCatching{NativeCore.execute(request("index_invalidate").toString(),false)};if(query.isNotBlank())load()}
-            if(elapsed>1500&&category=="recent"&&query.isBlank())load()
+            if(elapsed>1500&&category=="recent"&&query.isBlank())load(preserveRecent=true)
         }
         warmSearch()
     }
@@ -405,9 +405,19 @@ class MainActivity : Activity() {
         banner.visibility=if(message.isEmpty())View.GONE else View.VISIBLE;banner.text=message
     }
     private fun invalidateLocalIndex(){runCatching{NativeCore.execute(request("index_invalidate").toString(),false)}}
-    private fun execute(req:JSONObject, privileged:Boolean=elevated):JSONObject {
-        try{return response(if(privileged)shizuku.execute(req.toString()) else NativeCore.execute(req.toString(),false))}
+    private fun execute(req:JSONObject, privileged:Boolean=elevated, allowPartial:Boolean=false):JSONObject {
+        try{
+            val d=response(if(privileged)shizuku.execute(req.toString()) else NativeCore.execute(req.toString(),false))
+            if(!allowPartial&&(d.optJSONArray("failures")?.length()?:0)>0)
+                throw java.io.IOException(batchMessage(d))
+            return d
+        }
         finally{if(privileged&&req.optString("op") in setOf("mkdir","touch","rename","delete","copy","move","split","join","write_text"))invalidateLocalIndex()}
+    }
+    private fun resultPaths(d:JSONObject,key:String):Set<String>{val a=d.optJSONArray(key)?:return emptySet();return (0 until a.length()).map{a.optString(it)}.toSet()}
+    private fun batchMessage(d:JSONObject):String{
+        val a=d.optJSONArray("failures")?:JSONArray()
+        return "${d.optInt("count")} completed; ${a.length()} failed.\n"+(0 until minOf(a.length(),8)).joinToString("\n"){a.opt(it).toString()}
     }
     private fun <T> task(label:String,blocking:Boolean=true,job:()->T,success:(T)->Unit,fail:((String)->Unit)?=null){
         if(busy){if(!blocking)pendingRefresh=true;else toast("Another operation is running");return}
@@ -491,14 +501,14 @@ class MainActivity : Activity() {
         }
         return result.map{runCatching{File(it).canonicalPath}.getOrDefault(it)}.distinct()
     }
-    private fun load(more:Boolean=false){
+    private fun load(more:Boolean=false,preserveRecent:Boolean=false){
         if(archive==null&&query.isNotBlank()){cancelRecent();searchFiles(more);return}
         if(searchBusy||searchIndexing||searchJob!=null)cancelSearch()
         pendingSearchResults=false
         if(busy){pendingRefresh=true;return}
         val a=archive;val requestedPath=current;val requestedMode=elevated;val prefix=a?.prefix;val requestedCategory=category;val requestedQuery=query
         val place=MotionPlace("$requestedMode|$requestedCategory|$recursive|$requestedPath|${a?.working}|$prefix",if(a==null)requestedPath else a.working+"/"+prefix.orEmpty())
-        if(a==null&&category=="recent"&&!elevated){loadRecent(more,place);return}
+        if(a==null&&category=="recent"&&!elevated){loadRecent(more,place,preserveRecent);return}
         cancelRecent()
         if(!more){motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error="";renderList()}
         updateHeader()
@@ -530,7 +540,7 @@ class MainActivity : Activity() {
         recentGeneration++;recentSignal?.cancel();recentSignal=null;recentJob?.cancel(true);recentJob=null
         recentSnapshot=null;recentRefreshing=false
     }
-    private fun loadRecent(more:Boolean,place:MotionPlace){
+    private fun loadRecent(more:Boolean,place:MotionPlace,preserve:Boolean=false){
         if(more){
             val page=recentSnapshot?.page(listingOffset)?:return
             if(page.nextOffset<=listingOffset)return
@@ -538,8 +548,9 @@ class MainActivity : Activity() {
             listingOffset=page.nextOffset;total=page.total;truncated=page.truncated;renderList();return
         }
         cancelRecent()
-        motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error=""
-        recentRefreshing=true;updateHeader();renderList();list.setSelection(0)
+        val retaining=preserve&&items.isNotEmpty()
+        if(!retaining){motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error="";list.setSelection(0)}
+        recentRefreshing=true;updateHeader();renderList()
         val generation=recentGeneration;val cancellation=android.os.CancellationSignal();recentSignal=cancellation
         val showHidden=hidden
         recentJob=recentWorker.submit{
@@ -548,6 +559,7 @@ class MainActivity : Activity() {
                     runOnUiThread{
                         if(generation!=recentGeneration||isDestroyed||isFinishing||category!="recent"||elevated||archive!=null||query.isNotBlank())return@runOnUiThread
                         if(busy){pendingRefresh=true;return@runOnUiThread}
+                        if(retaining&&!complete)return@runOnUiThread
                         val pos=list.firstVisiblePosition;val anchor=if(pos>0)items.getOrNull(pos)?.path else null;val top=list.getChildAt(0)?.top?:0
                         val count=maxOf(RecentListing.PAGE_SIZE,items.size,anchor?.let{snapshot.indexOf(it)+1}?:0,selected.maxOfOrNull{snapshot.indexOf(it)+1}?:0)
                         val page=snapshot.prefix(count)
@@ -582,7 +594,8 @@ class MainActivity : Activity() {
     private fun renderActions(){
         activityBack?.sync()
         if(!::actions.isInitialized)return
-        val show=!busy&&!searchBusy&&!pendingSearchResults&&(selected.isNotEmpty()||clipboard!=null||archive!=null)
+        val enabled=!busy&&!searchBusy&&!pendingSearchResults
+        val show=selected.isNotEmpty()||clipboard!=null||archive!=null
         if(!show){
             motion.show(actions,false)
             // Keep the hidden (noninteractive) actions for the next identical
@@ -595,7 +608,7 @@ class MainActivity : Activity() {
             selected.isNotEmpty()->"selection"
             else->"clipboard:${clipboard?.files?.size}"
         }
-        if(actionsKey==key){motion.show(actions,true);updateFab();return}
+        if(actionsKey==key){for(i in 0 until actions.childCount)actions.getChildAt(i).isEnabled=enabled;motion.show(actions,true);updateFab();return}
         actionsKey=key;actions.removeAllViews()
         if(archive!=null){
             if(selected.isNotEmpty()){
@@ -613,6 +626,7 @@ class MainActivity : Activity() {
         }else if(clipboard!=null){
             appendButton(actions,"Paste (${clipboard!!.files.size})",true){paste()};appendButton(actions,"Cancel"){clipboard=null;renderActions()}
         }
+        for(i in 0 until actions.childCount)actions.getChildAt(i).isEnabled=enabled
         motion.show(actions,true)
         updateFab()
     }
@@ -734,8 +748,8 @@ class MainActivity : Activity() {
         val labels=arrayOf("New folder or file","Go to path","Save current location","Storage access","Show ${if(hidden)"fewer files (hide hidden)" else "hidden files"}","Select all loaded files","About Rift",if(recursive)"Search current folder only" else "Search this folder and subfolders","Import device / cloud files","Appearance")
         AlertDialog.Builder(this).setTitle("Tools").setItems(labels){_,i->when(i){
             0->newMenu();1->pathDialog();2->saveBookmark();3->modeDialog();4->{hidden=!hidden;preferences.edit().putBoolean("hidden",hidden).apply();load()}
-            5->{selected.addAll(items.filterNot{it.link}.map{it.path});renderList()}
-            6->AlertDialog.Builder(this).setTitle("Rift Archive 0.3.11").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
+            5->{selectAllLoaded()}
+            6->AlertDialog.Builder(this).setTitle("Rift Archive ${packageManager.getPackageInfo(packageName,0).versionName}").setMessage("Native Kotlin interface. Rust file and archive engine. Shizuku v13+ connector.\n\nNo network permission, ads or account required.\n\nRequested refresh rate: ${requestedHz.toInt()} Hz. Actual display refresh: ${window.decorView.display?.refreshRate?.toInt()?:0} Hz. Android may limit the rate.").setPositiveButton("Close",null).show()
             7->{recursive=!recursive;category="";load()}
             8->importFiles();9->RiftTheme.dialog(this){recreate()}
         }}.show()
@@ -746,9 +760,16 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Sort by").setSingleChoiceItems(choices,values.indexOf(sort)){d,i->sort=values[i];preferences.edit().putString("sort",sort).apply();d.dismiss();load()}.setNegativeButton("Cancel",null).show()
     }
     private fun selectedItems()=items.filter{it.path in selected}
+    private fun selectAllLoaded(){
+        val eligible=items.filterNot{it.link||it.path in selected};val available=(500-selected.size).coerceAtLeast(0)
+        selected.addAll(eligible.take(available).map{it.path})
+        if(eligible.size>available)toast("Selection limited to 500 items")
+        renderList()
+    }
+    private fun effectiveItems(files:List<Item>)=files.distinctBy{it.path}.filter{candidate->files.none{f->f.directory&&f.path!=candidate.path&&candidate.path.startsWith(f.path.trimEnd('/')+"/")}}
     private fun toggle(item:Item) {
         if(item.link){toast("Symbolic links are not supported");return}
-        if(!selected.add(item.path))selected.remove(item.path)
+        if(item.path in selected)selected.remove(item.path) else if(selected.size<500)selected.add(item.path) else {toast("Selection limited to 500 items");return}
         search.clearFocus();(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken,0);renderList()
     }
     private data class SheetAction(val label:String,val icon:String,val danger:Boolean=false,val run:()->Unit)
@@ -768,7 +789,7 @@ class MainActivity : Activity() {
             addView(text(subtitle,12f,muted).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(4),0,0)})
         },LinearLayout.LayoutParams(0,-2,1f))
         header.addView(toolbarIcon("×","Dismiss actions"){dialog.dismiss()},LinearLayout.LayoutParams(dp(44),dp(44)))
-        panel.addView(header)
+        panel.addView(header);panel.dragHeader=header
         val content=column()
         fun dismissAndRun(action:SheetAction){dialog.dismiss();action.run()}
         if(primary.isNotEmpty()){
@@ -819,7 +840,8 @@ class MainActivity : Activity() {
         // never schedule a second content layout after the dialog is visible.
         panel.post{panel.enterWhenReady()}
     }
-    private fun copyItems(files:List<Item>,move:Boolean){
+    private fun copyItems(selection:List<Item>,move:Boolean){
+        val files=effectiveItems(selection)
         if(files.isEmpty())return
         clipboard=Clipboard(files,move,elevated);selected.clear();renderList();toast("Navigate to the destination and tap Paste")
     }
@@ -843,14 +865,14 @@ class MainActivity : Activity() {
             management.add(SheetAction("Export / save to…","download"){exportFile(item)})
             if(extension(item.name) in setOf("txt","md","json","xml","csv","log","ini","conf","html","kt","rs","py","java","sh"))management.add(SheetAction("Edit text","edit"){editText(item)})
             management.add(SheetAction("Split file","split"){splitFile(item)})
-            if(item.name.endsWith(".001"))management.add(SheetAction("Join parts","archive"){mutate(request("join","path" to item.path),"Joining parts","Joined")})
+            if(item.name.endsWith(".001"))management.add(SheetAction("Join parts","archive"){joinParts(item)})
         }
         actionSheet(item.name,if(item.directory)"Folder" else size(item.size)+" · "+extension(item.name).uppercase(Locale.ROOT).ifBlank{"File"},item,primary,listOf(general,management,listOf(SheetAction("Delete","delete",true){delete(listOf(item))})),swipeDismiss=true)
     }
     private fun selectionMenu(){
         val s=selectedItems();if(s.isEmpty())return
         val primary=listOf(SheetAction("Compress","archive"){compress(s)},SheetAction("Copy","copy"){copyItems(s,false)},SheetAction("Cut","cut"){copyItems(s,true)})
-        val common=mutableListOf(SheetAction("Select all loaded","select"){selected.addAll(items.filterNot{it.link}.map{it.path});renderList()},SheetAction("Clear selection","×"){selected.clear();renderList()})
+        val common=mutableListOf(SheetAction("Select all loaded","select"){selectAllLoaded()},SheetAction("Clear selection","×"){selected.clear();renderList()})
         if(s.size==1&& !s.first().directory&&isInstallable(s.first().name))common.add(0,SheetAction("Install","download"){installItems(s)})
         else if(s.size>1&&s.size<=ApkBundle.MAX_APKS&&s.all{!it.directory&&!it.link&&extension(it.name)=="apk"})common.add(0,SheetAction("Install as split package","download"){installItems(s)})
         if(s.size==1){
@@ -869,11 +891,16 @@ class MainActivity : Activity() {
     private fun rename(item:Item){inputDialog("Rename",item.name,"New name"){name->
         mutate(request("rename","path" to item.path,"name" to name),"Renaming","Renamed")
     }}
-    private fun delete(files:List<Item>){
-        if(files.isEmpty())return
+    private fun delete(selection:List<Item>){
+        val files=effectiveItems(selection);if(files.isEmpty())return
         AlertDialog.Builder(this).setTitle("Permanently delete?")
             .setMessage(if(files.size==1)"Delete ${files.first().name}? This cannot be undone." else "Delete ${files.size} selected items and their contents? This cannot be undone.")
-            .setPositiveButton("Delete"){_,_->mutate(request("delete","paths" to JSONArray(files.map{it.path})),"Deleting","Deleted")}
+            .setPositiveButton("Delete"){_,_->
+                task("Deleting",true,{execute(request("delete","paths" to JSONArray(files.map{it.path})),allowPartial=true)},{d->
+                    if((d.optJSONArray("failures")?.length()?:0)>0)showError(batchMessage(d)) else toast("Deleted")
+                    load()
+                },{msg->showError(msg);load()})
+            }
             .setNegativeButton("Cancel",null).show()
     }
     private fun properties(item:Item) {
@@ -885,9 +912,28 @@ class MainActivity : Activity() {
     private fun paste(){
         val c=clipboard?:return
         if(c.elevated!=elevated){showError("Switch back to the storage access mode used to select these files.");return}
-        val req=request(if(c.move)"move" else "copy","paths" to JSONArray(c.files.map{it.path}),"path" to current)
+        val files=effectiveItems(c.files)
+        val req=request(if(c.move)"move" else "copy","paths" to JSONArray(files.map{it.path}),"path" to current)
         val label=if(c.move)"Moving" else "Copying"
-        task(label,true,{execute(req)},{clipboard=null;toast("Completed");load()},{msg->showError("$msg\n\nAny already completed items remain in their destination. Refresh before retrying.");load()})
+        task(label,true,{execute(req,allowPartial=true)},{d->
+            val completed=resultPaths(d,"committed");val retained=resultPaths(d,"retained")
+            val failures=d.optJSONArray("failures")?.length()?:0
+            clipboard=if(failures>0)c.copy(files=files.filterNot{it.path in completed}) else null
+            if(failures>0||retained.isNotEmpty())AlertDialog.Builder(this).setTitle(if(failures>0)"Some items need attention" else "Copied safely")
+                .setMessage((if(failures>0)batchMessage(d) else "${d.optInt("count")} completed.")+(if(retained.isNotEmpty())"\n\n${retained.size} original(s) were retained because an atomic move was unavailable. Verify the copies before deleting the originals." else ""))
+                .setPositiveButton("Close",null).show() else toast("Completed")
+            load()
+        },{msg->showError("$msg\n\nAny already completed items remain in their destination. Refresh before retrying.");load()})
+    }
+    private fun joinParts(item:Item){
+        fun join(raw:Boolean){task("Joining parts",true,{execute(request("join","path" to item.path,"allow_unverified" to raw))},{d->
+            toast(if(d.optBoolean("verified"))"Joined and verified" else "Joined · completeness unverified");load()
+        })}
+        if(!elevated&&!File(item.path.removeSuffix(".001")+".rift-split.json").exists()){
+            AlertDialog.Builder(this).setTitle("Join unverified parts?").setMessage("No Rift checksum manifest was found. Missing final parts cannot be detected. Continue only if you know the set is complete.").setPositiveButton("Join anyway"){_,_->join(true)}.setNegativeButton("Cancel",null).show()
+        }else if(elevated){
+            AlertDialog.Builder(this).setTitle("Join parts").setMessage("Rift manifests are verified automatically. Without a manifest, completeness cannot be verified.").setPositiveButton("Join"){_,_->join(false)}.setNeutralButton("Allow unverified"){_,_->join(true)}.setNegativeButton("Cancel",null).show()
+        }else join(false)
     }
     private fun mutate(req:JSONObject,work:String,done:String){
         val currentMode=elevated
@@ -1002,7 +1048,8 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener{if(folderTarget!=null&&folderTarget?.isAttachedToWindow==false)folderTarget=null}
         return dialog
     }
-    private fun compress(files:List<Item>){
+    private fun compress(selection:List<Item>){
+        val files=effectiveItems(selection)
         if(files.isEmpty()||!localArchive())return
         val single=files.singleOrNull()
         val formats=ArchiveFormat.choices(single!=null&&!single.directory&&!single.link)
@@ -1093,18 +1140,24 @@ class MainActivity : Activity() {
             if(!elevated)mutate(req,"Creating archive","Archive created")
             else {
                 task("Creating archive",true,{
-                    val stage=File(sharedRoot(),".rift-stage-"+UUID.randomUUID());if(!stage.mkdir())throw java.io.IOException("Cannot create staging folder")
+                    val stage=privateArchiveStage()
                     try{
                         val inputs=File(stage,"inputs");inputs.mkdir()
                         execute(request("copy","path" to inputs.absolutePath,"paths" to JSONArray(files.map{it.path})),true)
                         req.put("path",stage.absolutePath).put("paths",JSONArray(files.map{File(inputs,it.name).absolutePath}))
                         val result=execute(req,false)
                         execute(request("move","path" to destination,"paths" to JSONArray(listOf(result.getString("path")))),true)
-                        execute(request("delete","paths" to JSONArray(listOf(stage.absolutePath))),true)
-                    }catch(e:Exception){throw java.io.IOException((e.message?:"Creation failed")+"\nStaging folder: "+stage.absolutePath)}
+                    }finally{stage.deleteRecursively()}
                 },{toast("Archive created");load()})
             }
         }
+    }
+    private fun privateArchiveStage():File{
+        if(Build.VERSION.SDK_INT<30)throw java.io.IOException("Privileged plaintext staging requires Android 11 or newer. Use local storage mode.")
+        val root=getExternalFilesDir("archive-stage")?:throw java.io.IOException("Private staging unavailable")
+        val stage=File(root,UUID.randomUUID().toString())
+        if(!stage.mkdirs())throw java.io.IOException("Cannot prepare private staging")
+        return stage
     }
     private fun stageArchive(item:Item,privileged:Boolean):String{
         if(!privileged)return item.path
@@ -1134,7 +1187,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(a.item.name).setItems(choices){_,i->when(i){
             0->extractDialog(a.item,a.password);1->testArchive(a.item,a.password)
             2->passwordPrompt{a.password=it;load()}
-            3->{selected.addAll(items.map{it.path});renderList()}
+            3->{selectAllLoaded()}
             4->archiveAdd();5->closeArchive()
         }}.show()
     }
@@ -1153,7 +1206,7 @@ class MainActivity : Activity() {
     private fun archiveSelection(){
         val a=archive?:return;val s=selectedItems();if(s.isEmpty())return
         val editable=!a.elevatedOrigin&&extension(a.item.name) in setOf("zip","7z")
-        val options=mutableListOf(SheetAction("Select all loaded","select"){selected.addAll(items.filterNot{it.link}.map{it.path});renderList()},SheetAction("Clear selection","×"){selected.clear();renderList()})
+        val options=mutableListOf(SheetAction("Select all loaded","select"){selectAllLoaded()},SheetAction("Clear selection","×"){selected.clear();renderList()})
         if(editable&&s.size==1)options.add(SheetAction("Rename member","edit"){val item=s.first();inputDialog("Rename member",item.name,"New name"){archiveEdit(request("archive_edit","action" to "rename","member" to item.path,"name" to it))}})
         actionSheet("${s.size} selected",a.item.name,null,listOf(SheetAction("Extract","download"){extractDialog(a.item,a.password,s.map{it.path})}),listOf(options,if(editable)listOf(SheetAction("Delete selected","delete",true){archiveDelete(s.map{it.path})}) else emptyList()))
     }
@@ -1176,7 +1229,10 @@ class MainActivity : Activity() {
         if(a.elevatedOrigin){showError("Copy this archive to local storage before editing.");return}
         if(extension(a.item.name) !in setOf("zip","7z")){showError("ZIP and 7z editing is supported.");return}
         req.put("path",a.working).put("password",a.password)
-        task("Rebuilding archive",true,{execute(req,false)},{d->toast("Archive updated · backup saved");load();AlertDialog.Builder(this).setTitle("Archive updated").setMessage("Original backup: "+d.optString("backup")+"\n\nThe archive was recompressed. Some member metadata or timestamps may differ.").setPositiveButton("Close",null).show()})
+        task("Rebuilding archive",true,{
+            val workspace=File(cacheDir,"archive-edits/"+UUID.randomUUID());if(!workspace.mkdirs())throw java.io.IOException("Cannot prepare private workspace")
+            try{req.put("workspace",workspace.absolutePath);execute(req,false)}finally{workspace.deleteRecursively()}
+        },{d->toast("Archive updated · backup saved");load();AlertDialog.Builder(this).setTitle("Archive updated").setMessage("Original backup: "+d.optString("backup")+"\n\nThe archive was recompressed. Some member metadata or timestamps may differ.").setPositiveButton("Close",null).show()})
     }
     private fun openMember(a:ArchiveSession,item:Item,share:Boolean){
         task("Preparing archive member",true,{
@@ -1204,7 +1260,7 @@ class MainActivity : Activity() {
             dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
                 val edited=field.text.toString()
                 val bytes=runCatching{TextTransport.bytes(edited)}.getOrElse{field.error=it.message?:"Invalid UTF-8";return@setOnClickListener}
-                dialog.dismiss()
+                val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE);save.isEnabled=false;field.isEnabled=false;dialog.setCancelable(false);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=false
                 task("Saving text",true,{
                     if(privileged){
                         val stage=File(cacheDir,"text/"+UUID.randomUUID());if(!stage.mkdirs())throw java.io.IOException("Cannot prepare text")
@@ -1216,7 +1272,7 @@ class MainActivity : Activity() {
                             }
                         }finally{stage.deleteRecursively();invalidateLocalIndex()}
                     }else execute(request("write_text","path" to item.path,"original_sha256" to digest,"text" to edited),false)
-                },{toast("Saved · backup created");load()})
+                },{dialog.dismiss();toast("Saved · backup created");load()},{msg->field.isEnabled=true;save.isEnabled=true;dialog.setCancelable(true);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=true;field.error=msg;showError(msg)})
             }}
             dialog.show()
         })
@@ -1247,10 +1303,10 @@ class MainActivity : Activity() {
                     if(members!=null)req.put("members",JSONArray(members))
                     if(privileged){
                         if(!isGranted())throw java.io.IOException("Grant all-files access for secure shared-storage staging")
-                        val stage=File(sharedRoot(),".rift-stage-"+UUID.randomUUID());if(!stage.mkdir())throw java.io.IOException("Cannot prepare staging")
+                        val stage=privateArchiveStage()
                         req.put("destination",stage.absolutePath)
-                        try{val result=execute(req,false);execute(request("move","path" to destination,"paths" to JSONArray(listOf(result.getString("path")))),true);stage.delete();result}
-                        catch(e:Exception){throw java.io.IOException((e.message?:"Extraction failed")+"\nStaging folder: "+stage.absolutePath)}
+                        try{val result=execute(req,false);execute(request("move","path" to destination,"paths" to JSONArray(listOf(result.getString("path")))),true);result}
+                        finally{stage.deleteRecursively()}
                     }else execute(req,false)
                 }finally{if(a==null&&privileged)File(working).parentFile?.deleteRecursively()}
             },{toast("Extracted");load()},{msg->

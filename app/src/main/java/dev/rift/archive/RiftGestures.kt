@@ -133,6 +133,7 @@ internal class RiftActionSheetLayout(
     private val dismissSheet:()->Unit
 ):LinearLayout(context) {
     var scrollingContent:ScrollView?=null
+    var dragHeader:View?=null
     private val density=resources.displayMetrics.density
     private val slop=ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val maxVelocity=ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
@@ -206,7 +207,7 @@ internal class RiftActionSheetLayout(
             MotionEvent.ACTION_DOWN->{
                 clearTouch();ignoreUntilUp=false;motion.reset(this)
                 downX=e.rawX;downY=e.rawY
-                candidate=mayDrag(e)
+                candidate=e.y<=(dragHeader?.bottom?:0).toFloat()
                 if(candidate){tracker=VelocityTracker.obtain();track(e)}
                 super.dispatchTouchEvent(e)
                 return true // also drag from the handle or blank panel space.

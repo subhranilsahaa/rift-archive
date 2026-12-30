@@ -53,6 +53,8 @@ jobs:
           bash scripts/test-recent.sh
           bash scripts/test-install.sh
           bash scripts/test-saf.sh
+          bash scripts/test-audit-policy.sh
+          bash scripts/test-archive-options.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Rift-Archive-debug
