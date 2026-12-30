@@ -1,0 +1,31 @@
+name: Rift v0.3.14 measured performance
+on:
+  push:
+    branches: ['bench/rift-0314-20261230']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.88.0'
+      - name: Run paired Rust and Java NIO benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p benchmark-output
+          bash benchmarks/run-v0314.sh 2>&1 | tee benchmark-output/v0314.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rift-v0314-benchmark
+          path: benchmark-output/v0314.txt
+          if-no-files-found: error
