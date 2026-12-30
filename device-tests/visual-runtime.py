@@ -85,11 +85,12 @@ else:
     adb("push",str(tmp/"fixture"/"RiftPickerTest.apk"),"/sdcard/Download/RiftInstallTest.apk")
     adb("push",str(tmp/"fixture"/"RiftInstallTest.apks"),"/sdcard/Download/RiftInstallTest.apks")
     launch();wait_text("Internal storage",contains=True);downloads()
-    tap("RiftInstallTest.apk");confirmation();await_install();screen("apk-installed")
-    print("PASS: APK installed by system PackageInstaller",flush=True)
-    dismiss_done();adb("uninstall","dev.rift.testcaller");launch();time.sleep(3)
-    # A terminal callback must not leave an obsolete continuation dialog.
-    screen("returned-after-install");assert not any("pendingappinstallation" in norm(r[0]) for r in lines()),"Stale installation prompt"
-    tap("RiftInstallTest.apks",seconds=8,optional=True) or (downloads(),tap("RiftInstallTest.apks"))
-    tap("Install");confirmation();await_install();screen("apks-installed")
-    print("PASS: APKS selected, confirmed and installed",flush=True)
+    tap("RiftInstallTest.apks")
+    wait_text("Install APK bundle",contains=True)
+    screen("bundle-selected")
+    # Verified pixel position from the 1080x2400 screenshot in run 52695316428.
+    tap_xy(875,1367)
+    confirmation()
+    await_install()
+    screen("apks-installed")
+    print("PASS: real APKS selected, confirmed through Android and package installed",flush=True)

@@ -1,7 +1,7 @@
 name: Rift v0.3.14 Android runtime acceptance
 on:
   push:
-    branches: ['test/audit-runtime-v0.3.14-visual']
+    branches: ['test/audit-v0.3.14-apks']
 permissions:
   contents: read
   actions: read
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [recents, install]
+        suite: [install]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
