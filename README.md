@@ -137,3 +137,5 @@ Benchmark: the CI JVM test with 6,003 files (two indexed) measured a median 52.5
 ## v0.3.14 — Audit follow-up
 
 Stable listing generations, compact picker layout, shared thumbnails, version-bound read-only SAF grants, APK manifest/ABI validation, durable operation and installation records, private import and text draft recovery, verified provider export. See [audit follow-up](docs/AUDIT-0.3.14.md) for scope and remaining physical-device checks.
+
+**December 30, 2026 performance refresh:** [fresh paired v0.3.14 benchmark](docs/PERFORMANCE.md#latest--v0314-benchmark-30-december-2026). The host fixture measured 8.07× faster cached 50k search versus the Java NIO reference, 11.05× faster second-page snapshot versus Rift's own rescan, and essentially tied 64 MiB copy. Java won same-volume moves. Host-side results are not Android app benchmarks.

@@ -1,6 +1,46 @@
 # Rift performance measurements
 
-## Latest — v0.3.7 search optimization and file-operation benchmark (29 December 2026)
+## Latest — v0.3.14 benchmark (30 December 2026)
+
+[Successful GitHub Actions run 52780954694](https://github.com/subhranilsahaa/rift-archive/actions/runs/52780954694) measured the released engine at `739e0a3ed073bba36b5bcfc1691be5702c761030` on benchmark-only branch commit `fa7e52f887f61171f8a4efff8cdf4928536a6002`. No production app or native engine code was changed for the benchmark. The [raw results, including each round's p95](../benchmarks/results/v0.3.14-20261230.txt) and [reproducible runner](../benchmarks/run-v0314.sh) are included.
+
+**Method:** Ubuntu 24.04 x86-64 runner, AMD EPYC 9V45 (4 allocated CPUs), Rust 1.88.0 release with fat LTO, OpenJDK 17.0.21.1. Two paired rounds on the same host, Rust→Java then Java→Rust. Listing/search: 10 warmups and 25 timed trials per engine/workload/round. Copy/move: 5 warmups and 15 timed trials per engine/workload/round. Table values are the arithmetic mean of the two per-round medians in milliseconds; raw per-round median and nearest-rank p95 remain available. All fixtures are deterministic disposable files, no user data. All assertions completed.
+
+| Workload | Rift Rust (ms) | Java NIO (ms) | Java/Rift |
+|---|---:|---:|---:|
+| List 1,000 entries, first 180 rows | 0.88550 | 3.81900 | 4.31× |
+| List 10,000 entries, first 180 rows | 5.35785 | 26.89100 | 5.02× |
+| Search 10,000 files, selective cached | 0.03650 | 0.14050 | 3.85× |
+| Search 50,000 files, selective cached | 0.09400 | 0.75850 | 8.07× |
+| Search 10,000 files, selective cold complete | 7.32050 | 27.04950 | 3.70× |
+| Search 50,000 files, selective cold complete | 32.84400 | 123.40650 | 3.76× |
+| Search 10,000 files, broad cached | 0.50700 | 2.89600 | 5.71× |
+| Search 10,000 files, broad cold complete | 10.81350 | 28.95550 | 2.68× |
+| Copy 64 MiB file | 16.15550 | 16.04850 | 0.99× |
+| Copy 1,000 × 4 KiB files | 26.61700 | 29.52500 | 1.11× |
+| Same-volume move 64 MiB | 0.04150 | 0.01450 | 0.35× |
+| Same-volume move directory | 0.02600 | 0.01550 | 0.60× |
+
+Ratios greater than one favor Rift; less than one favor Java. The 64 MiB copy is essentially tied, Java is approximately 2.86× faster on the same-volume 64 MiB rename (an absolute 0.027 ms difference), and Java is also faster on the same-volume directory rename. Those moves are metadata operations, not byte transfers. Copy/move fixtures are checked against SHA-256 contents, source retention/removal, and cleanup outside the timed section. Rift uses private staging and no-replace publication; Java NIO copies directly and is not identical in safety semantics.
+
+### Rift's own stable pagination
+
+The first-page listing uses the new snapshot generation in v0.3.14. A second-page snapshot request returns exactly the same 180-item page as a full fresh scan; each trial asserts equality, then cancels the snapshot.
+
+| Directory entries | Cached page 2 (ms) | Fresh rescan of page 2 (ms) | Rescan/cached |
+|---|---:|---:|---:|
+| 1,000 | 0.40935 | 0.90160 | 2.20× |
+| 10,000 | 0.42910 | 4.74265 | 11.05× |
+
+**Scope and limitations:** Java NIO is a conventional reference implementation, not AOSP Files, Google Files, or another installed app. It eagerly collects metadata for listing and uses a linear cached filename list for search; Rift uses lazy metadata and indexed matching. The benchmark measures engine/dispatcher and serialization completion on warm host filesystem caches; cold search refers to a rebuilt in-memory index, not cold disk. It excludes Android UI, debounce, JNI/Binder, MediaStore, Shizuku, SAF, device storage/thermal behavior and durable fsync throughput. Do not use these numbers to claim physical phone or third-party app superiority.
+
+Reproduce from the repository root with JDK 17, Rust 1.88.0 and Cargo dependencies available:
+
+```bash
+bash benchmarks/run-v0314.sh
+```
+
+## v0.3.7 search optimization and file-operation benchmark (29 December 2026)
 
 A [successful paired GitHub Actions run](https://github.com/subhranilsahaa/rift-archive/actions/runs/52529927834) tested the direct picker-page serialization candidate `77e0993e9b53bc0ed8d4c959ce32dad80ebdab53` versus the original v0.3.6 engine `b407456d3e561ed30924eb2dcb36f4a9e1b0b387`. The v0.3.7 engine includes the tested candidate unchanged. Exact logged environmental details, per-round medians and p95: [raw data](../benchmarks/results/search-fileops-0.3.7-20261229.txt).
 
@@ -36,7 +76,7 @@ Rift stages copies and uses no-replace publishing and validation; the Java compa
 
 Reproduce via `bash benchmarks/run-search-fileops.sh b407456d3e561ed30924eb2dcb36f4a9e1b0b387` or **Search and file operations benchmark** Actions workflow. It checks out the baseline in a temporary worktree, runs native regression tests, and generates disposable fixtures.
 
-## Latest — v0.3.6 current-engine benchmark (29 December 2026)
+## v0.3.6 current-engine benchmark (29 December 2026)
 
 A fresh successful [GitHub Actions benchmark](https://github.com/subhranilsahaa/rift-archive/actions/runs/52527193055) measured Rift's **current v0.3.6 Rust engine** at source commit `a077dd1f50da587ade52ecb4c1af6509cb802121` (only the benchmark workflow differs from v0.3.6 commit `b407456d3e561ed30924eb2dcb36f4a9e1b0b387`). Raw logged summary: [current-engine-0.3.6-20261229.txt](../benchmarks/results/current-engine-0.3.6-20261229.txt).
 
