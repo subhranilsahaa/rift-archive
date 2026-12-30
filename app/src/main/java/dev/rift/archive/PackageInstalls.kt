@@ -37,7 +37,7 @@ internal object PackageInstalls {
     private fun launch(activity:Activity,id:Int,intent:Intent):Boolean=runCatching{
         record(activity,id,"confirming",confirmation=intent);activity.startActivity(intent);true
     }.getOrElse{runCatching{record(activity,id,"pending","Open Android installer to continue",intent)};false}
-    fun detach(activity:Activity){if(active.get()===activity)active.clear()}
+    fun detach(activity:Activity){if(active.get()===activity){active.clear();prompted.clear()}}
     fun resume(activity:Activity){
         active=WeakReference(activity)
         val installer=activity.packageManager.packageInstaller

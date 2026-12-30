@@ -1312,6 +1312,7 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(s:Editable?){}
             });dialog.setOnCancelListener{searchHandler.removeCallbacks(checkpoint);checkpoint.run()}}
             dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{searchHandler.removeCallbacks(checkpoint);if(!privileged)worker.execute{OperationJournal.clearDraft(applicationContext)};dialog.dismiss()};dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                if(busy){toast("Wait for the current operation");return@setOnClickListener}
                 val edited=field.text.toString();searchHandler.removeCallbacks(checkpoint);if(!privileged)checkpoint.run()
                 val bytes=runCatching{TextTransport.bytes(edited)}.getOrElse{field.error=it.message?:"Invalid UTF-8";return@setOnClickListener}
                 val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE);save.isEnabled=false;field.isEnabled=false;dialog.setCancelable(false);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=false

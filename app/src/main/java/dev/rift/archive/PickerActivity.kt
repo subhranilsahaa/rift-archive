@@ -229,7 +229,7 @@ class PickerActivity:Activity(){
         sortRow.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
         sortRow.addView(icon("↻","Refresh"){RecentDates.invalidate();runCatching{NativeCore.execute(request("index_invalidate").toString(),false)};reload()},LinearLayout.LayoutParams(dp(48),dp(48)))
         rootView.addView(sortRow)
-        val filtersHost=if(!foldersOnly)HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false;filterBar=row().apply{setPadding(dp(12),dp(2),dp(4),dp(5))};addView(filterBar);rootView.addView(this)} else null
+        val filtersHost=if(!foldersOnly)HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false;filterBar=row().apply{setPadding(dp(12),dp(2),dp(4),dp(5))};addView(filterBar);this@PickerActivity.rootView.addView(this)} else null
         val meta=row().apply{setPadding(dp(16),dp(5),dp(12),dp(6))}
         metadata=text("",12f,palette.muted,true);meta.addView(metadata,LinearLayout.LayoutParams(0,-2,1f))
         loading=ProgressBar(this,null,android.R.attr.progressBarStyleSmall).apply{visibility=View.GONE};meta.addView(loading,LinearLayout.LayoutParams(dp(22),dp(22)));rootView.addView(meta)
