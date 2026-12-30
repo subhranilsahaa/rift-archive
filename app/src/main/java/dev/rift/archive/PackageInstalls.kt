@@ -28,6 +28,10 @@ internal object PackageInstalls {
     private var active=WeakReference<Activity>(null)
     private val confirmations=HashMap<Int,Intent>()
     private val prompted=HashSet<Int>()
+    private val main=android.os.Handler(android.os.Looper.getMainLooper())
+    private var promptDialog:AlertDialog?=null
+    private var promptId:Int?=null
+    private fun dismissPrompt(id:Int?=null){if(id==null||promptId==id){val d=promptDialog;promptDialog=null;promptId=null;d?.dismiss()}}
     private fun records(c:Context)=c.getSharedPreferences("rift_install_sessions",Context.MODE_PRIVATE)
     private fun record(c:Context,id:Int,status:String,message:String="",confirmation:Intent?=null){
         val data=JSONObject().put("state",status).put("message",message).put("time",System.currentTimeMillis()).put("owner",processToken)
@@ -37,9 +41,15 @@ internal object PackageInstalls {
     private fun launch(activity:Activity,id:Int,intent:Intent):Boolean=runCatching{
         record(activity,id,"confirming",confirmation=intent);activity.startActivity(intent);true
     }.getOrElse{runCatching{record(activity,id,"pending","Open Android installer to continue",intent)};false}
-    fun detach(activity:Activity){if(active.get()===activity){active.clear();prompted.clear()}}
+    fun detach(activity:Activity){if(active.get()===activity){active.clear();dismissPrompt();prompted.clear()}}
     fun resume(activity:Activity){
         active=WeakReference(activity)
+        // Android may foreground Rift before delivering the final status broadcast.
+        // Let the callback settle before offering continuation; never cover an active installer.
+        main.postDelayed({if(active.get()===activity&&!activity.isFinishing&&!activity.isDestroyed)offerPending(activity)},1800)
+    }
+    private fun offerPending(activity:Activity){
+        if(promptDialog?.isShowing==true)return
         val installer=activity.packageManager.packageInstaller
         val sessions=runCatching{installer.mySessions.map{it.sessionId}.toSet()}.getOrDefault(emptySet())
         for((key,value) in records(activity).all){
@@ -49,12 +59,15 @@ internal object PackageInstalls {
             if(state=="finished"){val msg=r.optString("message");if(msg.isNotBlank())Toast.makeText(activity,msg,Toast.LENGTH_LONG).show();records(activity).edit().remove(key).apply();continue}
             if(age>StageCleanup.TTL){runCatching{installer.abandonSession(id)};records(activity).edit().remove(key).apply();continue}
             if(id !in sessions&&state!="preparing"&&age>3000){records(activity).edit().remove(key).apply();Toast.makeText(activity,"Installation session ended. Check Android for the final result.",Toast.LENGTH_LONG).show();continue}
-            if(state in setOf("pending","confirming","submitted")&&id in sessions&&age>1000&&prompted.add(id)){
+            if(state in setOf("pending","confirming","submitted")&&id in sessions&&age>7000&&prompted.add(id)){
                 val intent=confirmations[id]?:runCatching{Intent.parseUri(r.getString("confirmation"),Intent.URI_INTENT_SCHEME)}.getOrNull()
-                AlertDialog.Builder(activity).setTitle("Pending app installation").setMessage("Continue Android’s installation confirmation, or cancel the previous session.")
+                val dialog=AlertDialog.Builder(activity).setTitle("Pending app installation").setMessage("Continue Android’s installation confirmation, or cancel the previous session.")
                     .setPositiveButton("Continue"){_,_->if(intent==null||!launch(activity,id,intent)){prompted.remove(id);Toast.makeText(activity,"Confirmation unavailable. Cancel the old session and retry.",Toast.LENGTH_LONG).show()}}
                     .setNegativeButton("Cancel installation"){_,_->runCatching{installer.abandonSession(id)};records(activity).edit().remove(key).apply();confirmations.remove(id);prompted.remove(id)}
-                    .setNeutralButton("Later"){_,_->prompted.remove(id)}.show();break
+                    .setNeutralButton("Later"){_,_->prompted.remove(id)}.create()
+                promptId=id;promptDialog=dialog
+                dialog.setOnDismissListener{if(promptDialog===dialog){promptDialog=null;promptId=null}}
+                dialog.show();break
             }
         }
     }
@@ -172,7 +185,7 @@ internal object PackageInstalls {
             PackageInstaller.STATUS_FAILURE_ABORTED->"Installation cancelled"
             else->"Installation failed: "+intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty().take(180).ifBlank{"Android rejected the package"}
         }
-        confirmations.remove(id);prompted.remove(id)
+        confirmations.remove(id);prompted.remove(id);dismissPrompt(id)
         runCatching{record(context,id,"finished",message)}
         if(active.get()!=null){Toast.makeText(context,message,Toast.LENGTH_LONG).show();records(context).edit().remove(id.toString()).apply()}
         val flags=PendingIntent.FLAG_NO_CREATE or (if(Build.VERSION.SDK_INT>=31)PendingIntent.FLAG_MUTABLE else 0)
