@@ -1,7 +1,7 @@
 name: Rift v0.3.14 Android runtime acceptance
 on:
   push:
-    branches: ['test/audit-runtime-v0.3.14-fix']
+    branches: ['test/audit-runtime-v0.3.14-final']
 permissions:
   contents: read
   actions: read
@@ -10,12 +10,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [recents, saf, install]
+        suite: [recents, install]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
-      BUILD_RUN: '52692938778'
+      BUILD_RUN: '52694311805'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5

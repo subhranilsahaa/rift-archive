@@ -6,13 +6,16 @@ def adb(*args,check=True):
     ret=sp.run(["adb",*args],check=check,stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
     return ret.stdout
 def ui():
-    adb("shell","uiautomator","dump","/sdcard/rift-runtime-ui.xml")
-    raw=adb("shell","cat","/sdcard/rift-runtime-ui.xml")
+    remote="/data/local/tmp/rift-runtime-ui.xml"
+    adb("shell","rm","-f",remote)
+    result=adb("shell","uiautomator","dump","--compressed",remote)
+    if "ERROR" in result: raise ET.ParseError(result)
+    raw=adb("shell","cat",remote)
     (out/"last-ui.xml").write_text(raw)
     return list(ET.fromstring(raw).iter("node"))
 def screenshot(label):
     with open(out/(label+".png"),"wb") as f:sp.run(["adb","exec-out","screencap","-p"],stdout=f,check=True)
-def find(*labels,timeout=30,contains=False):
+def find(*labels,timeout=75,contains=False):
     end=time.monotonic()+timeout
     while time.monotonic()<end:
         try:

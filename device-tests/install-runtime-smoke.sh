@@ -11,8 +11,11 @@ python3 - <<'PY'
 import subprocess, time, re, xml.etree.ElementTree as ET
 def adb(*args): return subprocess.check_output(['adb',*args],text=True,stderr=subprocess.STDOUT)
 def ui():
-    adb('shell','uiautomator','dump','/sdcard/rift-window.xml')
-    return ET.fromstring(adb('shell','cat','/sdcard/rift-window.xml'))
+    remote='/data/local/tmp/rift-window.xml'
+    adb('shell','rm','-f',remote)
+    result=adb('shell','uiautomator','dump','--compressed',remote)
+    if 'ERROR' in result: raise ET.ParseError(result)
+    return ET.fromstring(adb('shell','cat',remote))
 def click(label, seconds=45, required=True):
     until=time.monotonic()+seconds
     last=None
