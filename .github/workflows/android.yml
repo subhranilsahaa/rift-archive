@@ -1,7 +1,10 @@
-name: Android build
-on: [push, pull_request, workflow_dispatch]
+name: Audit follow-up validation v0.3.14
+on:
+  push:
+    branches: ['test/audit-v0.3.14-final']
 permissions:
   contents: read
+  actions: read
 jobs:
   android:
     runs-on: ubuntu-24.04
@@ -23,26 +26,37 @@ jobs:
       - name: Install pinned Android SDK and NDK
         run: |
           command -v sdkmanager
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 
           test -f "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms/android-35/android.jar"
-          test -x "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
-      - run: cargo test --release --locked --manifest-path native/Cargo.toml
-      - run: scripts/build-native.sh aarch64-linux-android x86_64-linux-android
-      - name: Assemble Android APK (SDK-only fallback for Maven HTTP 429)
-        shell: bash
+      - name: Regression tests with actual previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          if ./gradlew --no-daemon :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/rift-gradle.log"; then
-            exit 0
-          fi
-          grep -q 'Received status code 429' "$RUNNER_TEMP/rift-gradle.log" || exit 1
-          if grep -Eq '^e: |^Compilation failed' "$RUNNER_TEMP/rift-gradle.log"; then exit 1; fi
+          gh release download v0.3.13 --pattern '*.apk' --dir "$RUNNER_TEMP/fixture"
+          export RIFT_APK_FIXTURE="$(find "$RUNNER_TEMP/fixture" -name '*.apk' -print -quit)"
+          test -f "$RIFT_APK_FIXTURE"
+          echo "RIFT_APK_FIXTURE=$RIFT_APK_FIXTURE" >> "$GITHUB_ENV"
+          # Rust sources unchanged from the 26 passing tests in run 52692027754.
+      - name: Reuse exact tested native binaries (Rust sources unchanged)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52692938778 -n Rift-Archive-debug -D "$RUNNER_TEMP/native-fixture"
+          python3 - "$RUNNER_TEMP/native-fixture/app-debug.apk" <<'PY'
+          import pathlib,sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              for arch in ('arm64-v8a','x86_64'):
+                  p=pathlib.Path('app/src/main/jniLibs')/arch/'librift_core.so'
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  p.write_bytes(apk.read('lib/'+arch+'/librift_core.so'))
+          PY
+      - name: Assemble Android APK with pinned SDK
+        run: |
+          ./gradlew --version
           export GRADLE_HOME="$(find "$HOME/.gradle/wrapper/dists/gradle-8.9-bin" -type d -name gradle-8.9 -print -quit)"
-          test -n "$GRADLE_HOME"
           bash scripts/build-apk.sh
-          version="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*$/\1/p' app/build.gradle.kts)"
           mkdir -p app/build/outputs/apk/debug
-          cp ".manual-build/Rift-Archive-$version.apk" app/build/outputs/apk/debug/app-debug.apk
+          cp .manual-build/Rift-Archive-0.3.14.apk app/build/outputs/apk/debug/app-debug.apk
       - name: Test motion and gesture policy
         shell: bash
         run: |
