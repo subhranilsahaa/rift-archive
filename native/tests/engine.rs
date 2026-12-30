@@ -444,3 +444,45 @@ fn cross_volume_move_copies_but_retains_original(){
     assert_eq!(fs::read(src.join("data")).unwrap(),b"important");
     assert_eq!(fs::read(dst.path().join("source/data")).unwrap(),b"important");
 }
+
+#[cfg(target_os="linux")]
+#[test]
+fn cross_volume_move_does_not_lose_acknowledged_concurrent_writes(){
+    use std::{thread,time::{Duration,Instant}};
+    let root=tempfile::tempdir().unwrap();let dst=tempfile::tempdir_in("/dev/shm").unwrap();
+    let source=root.path().join("source");fs::create_dir(&source).unwrap();
+    for i in 0..1000{fs::write(source.join(format!("file-{i:04}")),vec![42u8;1024]).unwrap();}
+    let writer_source=source.clone();let writer_dst=dst.path().to_owned();
+    let writer=thread::spawn(move||{
+        let deadline=Instant::now()+Duration::from_secs(5);
+        while Instant::now()<deadline{
+            if fs::read_dir(&writer_dst).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with(".rift-copy-")){
+                fs::write(writer_source.join("new-after-enumeration"),b"acknowledged late write").unwrap();
+                fs::write(writer_source.join("file-0000"),b"acknowledged modification").unwrap();
+                fs::rename(writer_source.join("file-0999"),writer_source.join("renamed-by-writer")).unwrap();
+                return;
+            }
+            thread::sleep(Duration::from_micros(100));
+        }
+        panic!("Did not observe transfer staging");
+    });
+    let outcome=call(json!({"op":"move","paths":[source],"path":dst.path()}));writer.join().unwrap();
+    assert_eq!(fs::read(source.join("new-after-enumeration")).unwrap(),b"acknowledged late write");
+    assert_eq!(fs::read(source.join("file-0000")).unwrap(),b"acknowledged modification");
+    assert_eq!(fs::read(source.join("renamed-by-writer")).unwrap(),vec![42u8;1024]);
+    assert!(outcome["count"]==0||outcome["retained"]==json!([source]));
+}
+#[cfg(unix)]
+#[test]
+fn batch_failure_reports_committed_and_failed_paths(){
+    let root=tempfile::tempdir().unwrap();let p=root.path();
+    let first=p.join("first");fs::write(&first,b"success").unwrap();
+    let second=p.join("second");fs::create_dir(&second).unwrap();
+    std::os::unix::fs::symlink(&first,second.join("link")).unwrap();
+    let dst=p.join("destination");fs::create_dir(&dst).unwrap();
+    let outcome=call(json!({"op":"copy","paths":[first,second],"path":dst}));
+    assert_eq!(outcome["count"],1);assert_eq!(outcome["committed"],json!([first]));
+    assert_eq!(outcome["failures"].as_array().unwrap().len(),1);
+    assert_eq!(outcome["failures"][0]["path"],json!(second));
+    assert_eq!(fs::read(dst.join("first")).unwrap(),b"success");assert!(!dst.join("second").exists());
+}
