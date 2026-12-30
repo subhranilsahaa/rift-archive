@@ -66,3 +66,8 @@ if "No such" in adb("shell","ls",archive_path,check=False):
 adb("pull",archive_path,str(out/"created.zip"))
 with zipfile.ZipFile(out/"created.zip") as z:assert z.read("000-rift-verify.txt").strip()==b"rift-test"
 print("PASS: actual ZIP archive contains exact fixture data",flush=True)
+
+hit("Locations");hit("Recent files")
+find("000-rift-verify.txt",contains=True)
+screenshot("recents")
+print("PASS: Recent files include the actual fixture",flush=True)
