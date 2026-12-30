@@ -46,8 +46,12 @@ internal object ApkBundle {
     /** Universal APKs are self-contained. Otherwise recommend one recognizable
      * base and its sibling splits, selecting the best available device ABI.
      * Ambiguous multi-variant bundles require explicit component selection. */
+    private val densityRegex=Regex("(?<![a-z0-9])(ldpi|mdpi|tvdpi|hdpi|xhdpi|xxhdpi|xxxhdpi)(?![a-z0-9])")
+    private fun density(p:Part)=densityRegex.find(leaf(p))?.value
+    private fun knownSplit(p:Part)=!base(p)&&!standalone(p)&&(leaf(p).startsWith("split_")||leaf(p).startsWith("config.")||leaf(p).startsWith("base-"))
+    private fun supported(abis:List<String>)=abis.map{lower(it).replace('-','_')}.toSet()
     fun defaultSelection(parts:List<Part>,supportedAbis:List<String>):Set<String>{
-        if(parts.size==1)return setOf(parts.single().name)
+        if(parts.size==1)return if(knownSplit(parts.single()))emptySet() else setOf(parts.single().name)
         val universal=parts.filter{leaf(it)=="universal.apk"}
         if(universal.size==1)return setOf(universal.single().name)
         val bases=parts.filter(::base)
@@ -56,13 +60,21 @@ internal object ApkBundle {
         val group=parts.filter{parent(it)==parent(root)&&!standalone(it)}
         val present=group.mapNotNull(::abi).toSet()
         val best=supportedAbis.map{lower(it).replace('-','_')}.firstOrNull{it in present}
-        return group.filter{abi(it)==null||abi(it)==best}.mapTo(LinkedHashSet()){it.name}
+        if(present.isNotEmpty()&&best==null)return emptySet()
+        if(group.mapNotNull(::density).distinct().size>1)return emptySet()
+        val chosen=group.filter{abi(it)==null||abi(it)==best}
+        return if(selectionError(chosen,supportedAbis)==null)chosen.mapTo(LinkedHashSet()){it.name} else emptySet()
     }
 
-    fun selectionError(parts:List<Part>):String?{
+    fun selectionError(parts:List<Part>,supportedAbis:List<String>?=null):String?{
         if(parts.isEmpty())return "Select at least one APK"
         if(parts.size>MAX_APKS)return "Too many APK components"
         if(parts.count(::base)>1)return "Choose only one base APK"
+        if(parts.size==1&&knownSplit(parts.first()))return "A configuration split requires its base APK"
+        if(parts.size>1&&parts.count(::base)==0&&parts.all(::knownSplit))return "Select the base APK with its splits"
+        val abis=parts.mapNotNull(::abi).distinct();if(abis.size>1)return "Choose one ABI variant"
+        if(supportedAbis!=null&&abis.any{it !in supported(supportedAbis)})return "Selected ABI is incompatible with this device"
+        if(parts.mapNotNull(::density).distinct().size>1)return "Choose one screen-density variant"
         if(parts.any(::standalone)&&parts.size>1)return "Install a universal or standalone APK by itself"
         if(parts.map{it.name}.toSet().size!=parts.size)return "Duplicate APK components"
         var total=0L

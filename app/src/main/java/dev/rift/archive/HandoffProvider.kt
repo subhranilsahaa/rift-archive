@@ -20,6 +20,12 @@ import java.util.UUID
 class HandoffProvider : ContentProvider() {
     companion object {
         fun uriFor(context: Context, file: File): Uri=urisFor(context,listOf(file)).first()
+        @Synchronized private fun prune(context:Context){
+            val prefs=context.getSharedPreferences("rift_handoffs",Context.MODE_PRIVATE)
+            val now=System.currentTimeMillis();val editor=prefs.edit()
+            prefs.all.forEach{(k,v)->if(now-((v as? String)?.substringBefore('|')?.toLongOrNull()?:0)>StageCleanup.TTL)editor.remove(k)}
+            editor.apply()
+        }
         @Synchronized
         fun urisFor(context:Context,files:List<File>,mimeHints:List<String> = emptyList()):List<Uri>{
             require(files.isNotEmpty()&&files.size<=PickerContract.MAX_SELECTION)
@@ -46,7 +52,11 @@ class HandoffProvider : ContentProvider() {
         }
 
     }
-    override fun onCreate():Boolean {context?.let{StageCleanup.schedule(it.cacheDir)};return true}
+    override fun onCreate():Boolean {context?.let{c->
+        val retained=runCatching{File(org.json.JSONObject(c.getSharedPreferences("rift_settings",Context.MODE_PRIVATE).getString("import_recovery",null)?:return@runCatching null).getString("path"))}.getOrNull()
+        StageCleanup.schedule(c.cacheDir,if(android.os.Build.VERSION.SDK_INT>=30)c.getExternalFilesDir("archive-stage") else null,retained)
+        Thread({prune(c)},"rift-token-cleanup").apply{isDaemon=true;start()}
+    };return true}
     private data class Record(val file:File,val mime:String,val device:Long?,val inode:Long?)
     private fun record(uri:Uri):Record{
         val token=uri.pathSegments.singleOrNull()?:throw FileNotFoundException("Invalid file token")
@@ -56,7 +66,8 @@ class HandoffProvider : ContentProvider() {
         if(System.currentTimeMillis()-timestamp>StageCleanup.TTL)throw FileNotFoundException("Expired file token")
         val payload=value.substringAfter('|')
         val json=runCatching{org.json.JSONObject(payload)}.getOrNull()
-        val path=json?.getString("path")?:payload // compatibility with v0.1/v0.2
+        if(json==null||!json.has("device")||!json.has("inode"))throw FileNotFoundException("Old file token; select it again")
+        val path=json.getString("path")
         val actual=response(NativeCore.execute(request("open","path" to path).toString(),false)).getString("path")
         if(actual!=path)throw FileNotFoundException("File location changed")
         val file=File(actual)

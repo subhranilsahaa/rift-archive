@@ -13,10 +13,10 @@ import java.util.UUID
 internal object StageCleanup {
     const val TTL=24*60*60*1000L
     private val started=java.util.concurrent.atomic.AtomicBoolean(false)
-    fun schedule(cache:File,externalStage:File?=null){
-        if(started.compareAndSet(false,true))Thread({prune(cache,System.currentTimeMillis(),externalStage)},"rift-stage-cleanup").apply{isDaemon=true;start()}
+    fun schedule(cache:File,externalStage:File?=null,retained:File?=null){
+        if(started.compareAndSet(false,true))Thread({prune(cache,System.currentTimeMillis(),externalStage,retained)},"rift-stage-cleanup").apply{isDaemon=true;start()}
     }
-    fun prune(cache:File,now:Long,externalStage:File?=null):Int {
+    fun prune(cache:File,now:Long,externalStage:File?=null,retained:File?=null):Int {
         var removed=0
         for(folder in listOf("handoff","archives","text","install","archive-edits").map{File(cache,it)}+listOfNotNull(externalStage)){
             val root=folder.toPath()
@@ -24,7 +24,7 @@ internal object StageCleanup {
             runCatching{
                 Files.newDirectoryStream(root).use{children->for(child in children){
                     val id=child.fileName.toString()
-                    if(runCatching{UUID.fromString(id).toString()==id}.getOrDefault(false)&&
+                    if(child.toFile()!=retained&&runCatching{UUID.fromString(id).toString()==id}.getOrDefault(false)&&
                         Files.isDirectory(child,LinkOption.NOFOLLOW_LINKS)&&
                         now-Files.getLastModifiedTime(child,LinkOption.NOFOLLOW_LINKS).toMillis()>TTL){
                         if(runCatching{deleteStage(child)}.isSuccess)removed++

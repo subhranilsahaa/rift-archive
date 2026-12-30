@@ -2,6 +2,7 @@
 use serde_json::{json, Value};
 mod advanced;
 mod picker;
+mod listing;
 mod search_index;
 use std::{
     collections::HashSet,
@@ -143,6 +144,7 @@ fn list(p:&Path,v:&Value,elevated:bool)->Result<Value> {
     let lazy=!elevated&&matches!(optional(v,"sort"),""|"name");
     let mut rows=Vec::new();
     for e in fs::read_dir(p)? {
+        if listing::cancelled(v,elevated){return Err(invalid("Listing cancelled"));}
         let e=e?;
         let name=e.file_name().to_string_lossy().into_owned();
         if !hidden&&name.starts_with('.') {continue;}
@@ -154,7 +156,7 @@ fn list(p:&Path,v:&Value,elevated:bool)->Result<Value> {
         }else if let Ok(m)=fs::symlink_metadata(&path){rows.push(FileRow::from_metadata(path,name,&m));}
         if rows.len()>=MAX_ENTRIES{return Err(invalid("Folder has too many entries; use search"));}
     }
-    Ok(file_page_with_metadata(rows,v,lazy))
+    listing::files(rows,v,lazy,elevated,false)
 }
 fn page(rows: Vec<Value>, v:&Value) -> Value {
     let total = rows.len();
@@ -253,24 +255,23 @@ fn rename_noreplace(src:&Path,dst:&Path)->io::Result<()>{
 fn publish(src:&Path,dst:&Path)->Result<()> {
     match rename_noreplace(src,dst){
         Ok(())=>return Ok(()),
-        Err(err) if matches!(err.raw_os_error(),Some(libc::ENOSYS|libc::EINVAL|libc::EOPNOTSUPP))=>{},
+        Err(err) if matches!(err.raw_os_error(),Some(libc::ENOSYS|libc::EINVAL|libc::EOPNOTSUPP|libc::EACCES|libc::EPERM))=>{},
         Err(err)=>return Err(err.into()),
     }
-    // On filesystems without renameat2, use a new destination and never overwrite.
-    if not_link(src)?.is_dir() {
+    // Only completed, app-owned staging objects reach this fallback. Never
+    // overwrite a target, and never recursively remove a live user source.
+    if not_link(src)?.is_dir(){
         fs::create_dir(dst)?;
-        let result = (|| -> Result<()> {
-            for e in fs::read_dir(src)? {let e=e?; publish(&e.path(),&dst.join(e.file_name()))?;}
-            fs::remove_dir(src)?;
-            Ok(())
-        })();
-        return result;
+        for entry in fs::read_dir(src)?{
+            let entry=entry?;let name=entry.file_name();
+            if let Err(e)=publish(&entry.path(),&dst.join(name)){
+                return Err(io::Error::other(format!("Some staged output was published; check {} before retrying: {e}",dst.display())).into());
+            }
+        }
+        fs::remove_dir(src)?;return Ok(());
     }
-    let mut input=File::open(src)?;
-    let mut out=new_file(dst)?;
-    if let Err(e)=io::copy(&mut input,&mut out).and_then(|_|out.sync_all()){drop(out);let _=fs::remove_file(dst);return Err(e.into());}
-    fs::remove_file(src)?;
-    Ok(())
+    copy_completed_archive(src,dst)?;
+    fs::remove_file(src)?;Ok(())
 }
 // Android shared storage may reject hard links and RENAME_NOREPLACE with
 // EACCES/EPERM. A completed archive can still be safely published by exclusive
@@ -281,6 +282,8 @@ fn copy_completed_archive(src:&Path,dst:&Path)->Result<()> {
     let mut out=new_file(dst)?;
     let result=io::copy(&mut input,&mut out).and_then(|_|out.sync_all());
     if let Err(err)=result {drop(out);let _=fs::remove_file(dst);return Err(err.into());}
+    drop(out);
+    if hash_file(src)?!=hash_file(dst)?{return Err(invalid("Published output failed checksum verification; inspect destination before retrying"));}
     Ok(())
 }
 fn publish_completed_archive(src:&Path,dst:&Path)->Result<()> {
@@ -563,6 +566,8 @@ fn execute(v:&Value,elevated:bool)->Result<Value> {
         "index_warm"=>search_index::warm(v,elevated),
         "index_invalidate"=>{search_index::invalidate();Ok(json!({}))},
         "search_tree"=>advanced::search_tree(v,elevated),
+        "snapshot_page"=>listing::page(v,elevated),
+        "snapshot_cancel"=>listing::cancel(v,elevated),
         "archive_browse"=>advanced::browse(v,elevated),
         "archive_edit"=>advanced::edit(v,elevated),
         "split"=>advanced::split(v,elevated),
@@ -581,7 +586,7 @@ fn execute(v:&Value,elevated:bool)->Result<Value> {
             let p=required_path(v,"path",elevated)?;
             mutable_path(&p,elevated)?;
             let target=safe_target(p.parent().unwrap(),string(v,"name")?)?;
-            publish(&p,&target)?;
+            rename_noreplace(&p,&target).map_err(|e|io::Error::other(format!("Cannot safely rename without an atomic no-replace operation: {e}")))?;
             Ok(json!({}))
         },
         "delete"=>{
@@ -703,9 +708,13 @@ pub extern "system" fn Java_dev_rift_archive_NativeCore_copyFd(
     // Both descriptor owners are transferred by detachFd; close even on error.
     let mut input=unsafe{File::from_raw_fd(source)};
     let mut output=unsafe{File::from_raw_fd(destination)};
-    let value=match io::copy(&mut input,&mut output).and_then(|n|{output.flush()?;Ok(n)}){
-        Ok(n)=>json!({"ok":true,"data":{"bytes":n}}),Err(e)=>json!({"ok":false,"error":e.to_string()})
-    };
+    let value=match (|| -> Result<Value>{
+        use sha2::{Digest,Sha256};
+        let mut digest=Sha256::new();let mut bytes=0u64;let mut buf=[0u8;128*1024];
+        loop{let n=input.read(&mut buf)?;if n==0{break;}output.write_all(&buf[..n])?;digest.update(&buf[..n]);bytes+=n as u64;}
+        output.flush()?;
+        Ok(json!({"ok":true,"data":{"bytes":bytes,"sha256":format!("{:x}",digest.finalize())}}))
+    })(){Ok(v)=>v,Err(e)=>json!({"ok":false,"error":e.to_string()})};
     env.new_string(value.to_string()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 

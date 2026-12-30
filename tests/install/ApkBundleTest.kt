@@ -37,6 +37,13 @@ fun main(){
         verify(ApkBundle.defaultSelection(nested,listOf("arm64-v8a"))==setOf("splits/base-master.apk","splits/base-arm64_v8a.apk","splits/base-en.apk"),"Bundletool sibling split set")
         verify(ApkBundle.defaultSelection(parts("app.apk"),emptyList())==setOf("app.apk"),"Single APK in APKS")
         verify(ApkBundle.selectionError(emptyList())!=null,"Empty selection rejected")
+        val incompatible=parts("base.apk","split_config.x86_64.apk","split_config.en.apk")
+        verify(ApkBundle.defaultSelection(incompatible,listOf("arm64-v8a")).isEmpty(),"No default when the only ABI is incompatible")
+        verify(ApkBundle.selectionError(incompatible,listOf("arm64-v8a"))!=null,"Explicit incompatible ABI rejected")
+        verify(ApkBundle.selectionError(parts("split_config.en.apk"))!=null,"Single configuration split rejected")
+        val densities=parts("base.apk","split_config.hdpi.apk","split_config.xxhdpi.apk")
+        verify(ApkBundle.defaultSelection(densities,listOf("arm64-v8a")).isEmpty(),"Ambiguous density requires user choice")
+        verify(ApkBundle.selectionError(densities)!=null,"Conflicting densities rejected")
         verify(runCatching{parts("../evil.apk")}.isFailure,"Traversal entry rejected")
         verify(runCatching{parts("/absolute.apk")}.isFailure,"Absolute entry rejected")
         verify(runCatching{parts("readme.txt")}.isFailure,"No APK rejected")
@@ -45,6 +52,19 @@ fun main(){
         verify(ApkBundle.copyExact(ByteArrayInputStream(bytes),out,bytes.size.toLong())==bytes.size.toLong()&&out.toByteArray().contentEquals(bytes),"Exact bounded streaming copy")
         verify(runCatching{ApkBundle.copyExact(ByteArrayInputStream(bytes),ByteArrayOutputStream(),bytes.size.toLong()-1)}.isFailure,"Reject larger than advertised")
         verify(runCatching{ApkBundle.copyExact(ByteArrayInputStream(bytes),ByteArrayOutputStream(),bytes.size.toLong()+1)}.isFailure,"Reject incomplete APK")
+        val base=ApkManifest.Identity("test.app",42,null,null,emptySet(),emptySet())
+        val split=base.copy(split="config.arm64_v8a",abis=setOf("arm64-v8a"))
+        verify(ApkManifest.selectionError(listOf(base,split),listOf("arm64-v8a"))==null,"Actual identities can form one package")
+        verify(ApkManifest.selectionError(listOf(base,split.copy(version=43)),listOf("arm64-v8a"))!=null,"Mixed APK versions rejected")
+        verify(ApkManifest.selectionError(listOf(split),listOf("arm64-v8a"))!=null,"Actual split without base rejected")
+        verify(ApkManifest.selectionError(listOf(base,split.copy(configFor="missing")),listOf("arm64-v8a"))!=null,"Required feature split checked")
+        verify(ApkManifest.selectionError(listOf(base,split),listOf("x86_64"))!=null,"Actual incompatible library ABI checked")
+        verify(runCatching{ApkManifest.parse(ByteArray(8))}.isFailure,"Malformed binary manifest rejected")
+        System.getenv("RIFT_APK_FIXTURE")?.let{path->
+            val identity=ApkManifest.read(File(path))
+            verify(identity.pkg=="dev.rift.archive"&&identity.split==null&&identity.version>=16,"Read real Rift APK binary manifest")
+            verify("arm64-v8a" in identity.abis&&"x86_64" in identity.abis,"Read real APK native ABIs")
+        }
         println("APK/APKS package inspection: $checks assertions passed")
     }finally{temp.deleteRecursively()}
 }

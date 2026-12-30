@@ -55,6 +55,7 @@ jobs:
           bash scripts/test-saf.sh
           bash scripts/test-audit-policy.sh
           bash scripts/test-archive-options.sh
+          bash scripts/test-search-timing.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Rift-Archive-debug

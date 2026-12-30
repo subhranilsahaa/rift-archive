@@ -1,6 +1,10 @@
 package dev.rift.archive
 
 import android.app.PendingIntent
+import android.app.Activity
+import android.app.AlertDialog
+import java.lang.ref.WeakReference
+import org.json.JSONObject
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -20,6 +24,40 @@ import java.util.zip.ZipFile
 internal object PackageInstalls {
     private const val ACTION_RESULT="dev.rift.archive.INSTALL_RESULT"
     private const val EXTRA_OWN_SESSION="dev.rift.archive.INSTALL_SESSION"
+    private val processToken=UUID.randomUUID().toString()
+    private var active=WeakReference<Activity>(null)
+    private val confirmations=HashMap<Int,Intent>()
+    private val prompted=HashSet<Int>()
+    private fun records(c:Context)=c.getSharedPreferences("rift_install_sessions",Context.MODE_PRIVATE)
+    private fun record(c:Context,id:Int,status:String,message:String="",confirmation:Intent?=null){
+        val data=JSONObject().put("state",status).put("message",message).put("time",System.currentTimeMillis()).put("owner",processToken)
+        if(confirmation!=null)data.put("confirmation",confirmation.toUri(Intent.URI_INTENT_SCHEME))
+        if(!records(c).edit().putString(id.toString(),data.toString()).commit())throw IOException("Cannot record installation state")
+    }
+    private fun launch(activity:Activity,id:Int,intent:Intent):Boolean=runCatching{
+        record(activity,id,"confirming",confirmation=intent);activity.startActivity(intent);true
+    }.getOrElse{runCatching{record(activity,id,"pending","Open Android installer to continue",intent)};false}
+    fun detach(activity:Activity){if(active.get()===activity)active.clear()}
+    fun resume(activity:Activity){
+        active=WeakReference(activity)
+        val installer=activity.packageManager.packageInstaller
+        val sessions=runCatching{installer.mySessions.map{it.sessionId}.toSet()}.getOrDefault(emptySet())
+        for((key,value) in records(activity).all){
+            val id=key.toIntOrNull()?:continue;val r=runCatching{JSONObject(value as String)}.getOrNull()?:continue
+            val state=r.optString("state");val age=System.currentTimeMillis()-r.optLong("time")
+            if(state=="preparing"&&r.optString("owner")!=processToken){runCatching{installer.abandonSession(id)};runCatching{record(activity,id,"finished","Interrupted preparation cancelled; retry installation")};continue}
+            if(state=="finished"){val msg=r.optString("message");if(msg.isNotBlank())Toast.makeText(activity,msg,Toast.LENGTH_LONG).show();records(activity).edit().remove(key).apply();continue}
+            if(age>StageCleanup.TTL){runCatching{installer.abandonSession(id)};records(activity).edit().remove(key).apply();continue}
+            if(id !in sessions&&state!="preparing"&&age>3000){records(activity).edit().remove(key).apply();Toast.makeText(activity,"Installation session ended. Check Android for the final result.",Toast.LENGTH_LONG).show();continue}
+            if(state in setOf("pending","confirming","submitted")&&id in sessions&&age>1000&&prompted.add(id)){
+                val intent=confirmations[id]?:runCatching{Intent.parseUri(r.getString("confirmation"),Intent.URI_INTENT_SCHEME)}.getOrNull()
+                AlertDialog.Builder(activity).setTitle("Pending app installation").setMessage("Continue Android’s installation confirmation, or cancel the previous session.")
+                    .setPositiveButton("Continue"){_,_->if(intent==null||!launch(activity,id,intent)){prompted.remove(id);Toast.makeText(activity,"Confirmation unavailable. Cancel the old session and retry.",Toast.LENGTH_LONG).show()}}
+                    .setNegativeButton("Cancel installation"){_,_->runCatching{installer.abandonSession(id)};records(activity).edit().remove(key).apply();confirmations.remove(id);prompted.remove(id)}
+                    .setNeutralButton("Later"){_,_->prompted.remove(id)}.show();break
+            }
+        }
+    }
     data class PreparedBundle(val file:File,val entries:List<ApkBundle.Part>)
     private data class Source(val bytes:Long,val open:()->InputStream)
 
@@ -48,13 +86,13 @@ internal object PackageInstalls {
     }
 
     fun installUris(context:Context,uris:List<Uri>){
-        if(uris.isEmpty()||uris.size>ApkBundle.MAX_APKS||uris.distinct().size!=uris.size)throw IOException("Invalid APK selection")
+        if(uris.isEmpty()||uris.size>PickerContract.MAX_SELECTION||uris.distinct().size!=uris.size)throw IOException("Invalid APK selection")
         submit(context,uris.map{source(context,it)})
     }
 
     fun installBundle(context:Context,bundle:PreparedBundle,chosen:List<ApkBundle.Part>){
         try{
-            ApkBundle.selectionError(chosen)?.let{throw IOException(it)}
+            ApkBundle.selectionError(chosen,Build.SUPPORTED_ABIS.toList())?.let{throw IOException(it)}
             if(chosen.any{it !in bundle.entries})throw IOException("APK component changed")
             ZipFile(bundle.file).use{zip->
                 val actual=ApkBundle.inspect(zip)
@@ -77,6 +115,14 @@ internal object PackageInstalls {
             if(source.bytes<=0||source.bytes>ApkBundle.MAX_BYTES-total)throw IOException("APK set exceeds the size limit")
             total+=source.bytes
         }
+        val stage=File(context.cacheDir,"install/"+UUID.randomUUID())
+        if(!stage.mkdirs())throw IOException("Cannot prepare private install workspace")
+        try{
+        if(stage.usableSpace<total)throw IOException("Not enough free space to verify the APK set")
+        val files=sources.mapIndexed{index,source->
+            File(stage,"part-$index.apk").also{file->source.open().use{input->file.outputStream().use{out->ApkBundle.copyExact(input,out,source.bytes);out.fd.sync()}}}
+        }
+        ApkManifest.selectionError(files.map(ApkManifest::read),Build.SUPPORTED_ABIS.toList())?.let{throw IOException(it)}
         val installer=context.packageManager.packageInstaller
         val params=PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply{
             setSize(total)
@@ -85,20 +131,23 @@ internal object PackageInstalls {
         val id=installer.createSession(params)
         var committed=false
         try{
+            record(context,id,"preparing")
             installer.openSession(id).use{session->
-                sources.forEachIndexed{index,source->
+                files.forEachIndexed{index,file->
                     // The manifest determines base/split identity, not the archive filename.
-                    session.openWrite("part-$index.apk",0,source.bytes).use{output->
-                        source.open().use{input->ApkBundle.copyExact(input,output,source.bytes)}
+                    session.openWrite("part-$index.apk",0,file.length()).use{output->
+                        file.inputStream().use{input->ApkBundle.copyExact(input,output,file.length())}
                         session.fsync(output)
                     }
                 }
                 val flags=PendingIntent.FLAG_UPDATE_CURRENT or (if(Build.VERSION.SDK_INT>=31)PendingIntent.FLAG_MUTABLE else 0)
                 val callback=PendingIntent.getBroadcast(context,id,resultIntent(context,id),flags)
+                record(context,id,"submitted")
                 session.commit(callback.intentSender)
                 committed=true
             }
-        }finally{if(!committed)runCatching{installer.abandonSession(id)}}
+        }finally{if(!committed){runCatching{installer.abandonSession(id)};records(context).edit().remove(id.toString()).apply()}}
+        }finally{stage.deleteRecursively()}
     }
 
     fun handleResult(context:Context,intent:Intent){
@@ -110,11 +159,12 @@ internal object PackageInstalls {
             @Suppress("DEPRECATION")
             val confirmation=if(Build.VERSION.SDK_INT>=33)intent.getParcelableExtra(Intent.EXTRA_INTENT,Intent::class.java) else intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
             if(confirmation!=null){
-                // MainActivity remains foreground while Android requests confirmation.
-                runCatching{context.startActivity(confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}.onSuccess{return}
-            }
-            runCatching{context.packageManager.packageInstaller.abandonSession(id)}
-            Toast.makeText(context,"Could not open Android installer. Try again with Rift open.",Toast.LENGTH_LONG).show()
+                confirmations[id]=confirmation
+                runCatching{record(context,id,"pending","Android confirmation required",confirmation)}
+                val activity=active.get()
+                if(activity!=null&&!activity.isFinishing&&!activity.isDestroyed){prompted.add(id);if(launch(activity,id,confirmation))return;prompted.remove(id)}
+                Toast.makeText(context,"Open Rift to continue installation",Toast.LENGTH_LONG).show()
+            }else runCatching{record(context,id,"pending","Confirmation unavailable; cancel and retry")}
             return
         }
         val message=when(status){
@@ -122,7 +172,9 @@ internal object PackageInstalls {
             PackageInstaller.STATUS_FAILURE_ABORTED->"Installation cancelled"
             else->"Installation failed: "+intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty().take(180).ifBlank{"Android rejected the package"}
         }
-        Toast.makeText(context,message,Toast.LENGTH_LONG).show()
+        confirmations.remove(id);prompted.remove(id)
+        runCatching{record(context,id,"finished",message)}
+        if(active.get()!=null){Toast.makeText(context,message,Toast.LENGTH_LONG).show();records(context).edit().remove(id.toString()).apply()}
         val flags=PendingIntent.FLAG_NO_CREATE or (if(Build.VERSION.SDK_INT>=31)PendingIntent.FLAG_MUTABLE else 0)
         PendingIntent.getBroadcast(context,id,resultIntent(context,id),flags)?.cancel()
     }

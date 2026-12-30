@@ -48,7 +48,7 @@ Alternative SDK-only compilation (the method used for the delivered APK when Gra
 export GRADLE_HOME=/path/to/gradle-8.9
 ./scripts/build-apk.sh
 ```
-The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.13.apk`.
+The script downloads the pinned Shizuku AARs/annotation JAR, uses Gradle's bundled Kotlin compiler 1.9.23 and Android build tools (AIDL, AAPT2, D8, zipalign, apksigner). The standard Gradle configuration uses Kotlin 2.0.21. Output: `.manual-build/Rift-Archive-0.3.14.apk`.
 
 The original private source package includes a dedicated debug signing key for updating the initial APK. It is intentionally excluded from Git. Use a separate secure production key for a public release.
 
@@ -132,3 +132,8 @@ Benchmark: the CI JVM test with 6,003 files (two indexed) measured a median 52.5
 - Overlapping batch selections collapse to their parent; partial failures are reported. Recents preserve the current viewport on automatic refresh; MIME-constrained picker previews publish earlier.
 - Archive edit workspaces and privileged archive staging are separated from shared folder listings. Swipe dismissal is limited to the header of the single-file action sheet.
 - See [audit follow-up](docs/AUDIT-0.3.13.md) for remaining work and verification scope.
+
+
+## v0.3.14 — Audit follow-up
+
+Stable listing generations, compact picker layout, shared thumbnails, version-bound read-only SAF grants, APK manifest/ABI validation, durable operation and installation records, private import and text draft recovery, verified provider export. See [audit follow-up](docs/AUDIT-0.3.14.md) for scope and remaining physical-device checks.

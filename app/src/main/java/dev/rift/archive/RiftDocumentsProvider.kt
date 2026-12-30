@@ -40,6 +40,8 @@ class RiftDocumentsProvider:DocumentsProvider(){
         private val rootColumns=arrayOf(Root.COLUMN_ROOT_ID,Root.COLUMN_DOCUMENT_ID,Root.COLUMN_TITLE,Root.COLUMN_SUMMARY,Root.COLUMN_FLAGS,Root.COLUMN_ICON,Root.COLUMN_MIME_TYPES,Root.COLUMN_AVAILABLE_BYTES)
         private val docColumns=arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_FLAGS,Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED)
         private var lastPermission:Boolean?=null
+        private val observed=java.util.Collections.synchronizedSet(LinkedHashSet<android.net.Uri>())
+        private fun observe(uri:android.net.Uri){synchronized(observed){if(observed.size>=96)observed.remove(observed.first());observed.add(uri)}}
         private fun authority(context:Context)="${context.packageName}.documents"
         private fun rootsUri(context:Context)=DocumentsContract.buildRootsUri(authority(context))
 
@@ -50,6 +52,11 @@ class RiftDocumentsProvider:DocumentsProvider(){
 
         /** Notify DocumentsUI after the user grants/revokes local access.
          * No repeated root invalidation during normal activity focus changes. */
+        internal fun storageChanged(context:Context){
+            // Notify root observers in addition to matching child-directory observers.
+            runCatching{context.contentResolver.notifyChange(rootsUri(context),null)}
+            val uris=synchronized(observed){observed.toList()};uris.forEach{uri->runCatching{context.contentResolver.notifyChange(uri,null)}}
+        }
         @Synchronized internal fun permissionChanged(context:Context,allowed:Boolean){
             if(lastPermission==allowed)return
             lastPermission=allowed
@@ -94,6 +101,13 @@ class RiftDocumentsProvider:DocumentsProvider(){
         return result
     }
 
+    private fun fingerprint(stat:StructStat):String{
+        // Directory grants follow the same inode as children are added. A
+        // file grant is version-bound and becomes invalid after replacement/edit.
+        val key=if(OsConstants.S_ISDIR(stat.st_mode))"d:${stat.st_dev}:${stat.st_ino}" else "f:${stat.st_dev}:${stat.st_ino}:${stat.st_size}:${stat.st_mtime}:${stat.st_ctime}"
+        val hex="0123456789abcdef";val bytes=java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        return buildString(64){for(b in bytes){val n=b.toInt() and 255;append(hex[n ushr 4]);append(hex[n and 15])}}
+    }
     private fun missing():Nothing=throw FileNotFoundException("Document unavailable")
     private fun parse(id:String)=SafDocumentId.parse(id)?:missing()
     private fun resolve(id:SafDocumentId,volume:Volume):Entry{
@@ -106,6 +120,7 @@ class RiftDocumentsProvider:DocumentsProvider(){
             Os.lstat(file.absolutePath)
         }catch(e:Exception){missing()}
         if(!OsConstants.S_ISDIR(stat.st_mode)&&!OsConstants.S_ISREG(stat.st_mode))missing()
+        if(!id.matchesIdentity(fingerprint(stat)))missing()
         return Entry(id,file,stat)
     }
     private fun volumeFor(id:SafDocumentId)=volumes().firstOrNull{it.id==id.root}?:missing()
@@ -155,6 +170,7 @@ class RiftDocumentsProvider:DocumentsProvider(){
         val fd=try{ParcelFileDescriptor.adoptFd(NativeCore.openDirectoryFd(parent.file.absolutePath))}
             catch(_:Exception){out.close();missing()}
         try{
+            val entries=ArrayList<Entry>()
             fd.use{opened->
                 val identity=Os.fstat(opened.fileDescriptor)
                 if(identity.st_dev!=parent.stat.st_dev||identity.st_ino!=parent.stat.st_ino)missing()
@@ -163,13 +179,18 @@ class RiftDocumentsProvider:DocumentsProvider(){
                     val id=parentId.child(name)?:continue
                     val stat=try{Os.lstat(File(anchored,name).absolutePath)}catch(_:Exception){continue}
                     if(!OsConstants.S_ISDIR(stat.st_mode)&&!OsConstants.S_ISREG(stat.st_mode))continue
-                    addDocument(out,Entry(id,File(parent.file,name),stat))
+                    entries.add(Entry(id.withIdentity(fingerprint(stat)),File(parent.file,name),stat))
                 }
             }
+            val sort=sortOrder.orEmpty().lowercase(Locale.ROOT);val descending=sort.contains("desc")
+            val cmp=when{sort.contains(Document.COLUMN_SIZE)->compareBy<Entry>{it.stat.st_size};sort.contains(Document.COLUMN_LAST_MODIFIED)->compareBy<Entry>{it.stat.st_mtime};else->compareBy<Entry>{it.file.name.lowercase(Locale.ROOT)}}
+            entries.sortWith(compareByDescending<Entry>{it.directory}.then(if(descending)cmp.reversed() else cmp).thenBy{it.file.name})
+            entries.forEach{addDocument(out,it)}
             val after=resolve(parentId,volume)
             if(!hasStorage(app)||after.stat.st_dev!=parent.stat.st_dev||after.stat.st_ino!=parent.stat.st_ino)missing()
         }catch(e:Exception){out.close();throw e}
-        out.setNotificationUri(app.contentResolver,DocumentsContract.buildChildDocumentsUri(authority(app),parentDocumentId))
+        val notification=DocumentsContract.buildChildDocumentsUri(authority(app),parentDocumentId);observe(notification)
+        out.setNotificationUri(app.contentResolver,notification)
         return out
     }
 
@@ -192,7 +213,7 @@ class RiftDocumentsProvider:DocumentsProvider(){
             catch(_:Exception){missing()}
         try{
             val stat=Os.fstat(fd.fileDescriptor)
-            if(stat.st_dev!=entry.stat.st_dev||stat.st_ino!=entry.stat.st_ino||!OsConstants.S_ISREG(stat.st_mode))missing()
+            if(stat.st_dev!=entry.stat.st_dev||stat.st_ino!=entry.stat.st_ino||!OsConstants.S_ISREG(stat.st_mode)||!entry.id.matchesIdentity(fingerprint(stat)))missing()
             signal?.throwIfCanceled()
             return fd
         }catch(e:Exception){fd.close();throw e}

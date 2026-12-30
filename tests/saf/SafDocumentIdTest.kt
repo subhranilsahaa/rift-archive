@@ -21,5 +21,14 @@ fun main(){
     check(SafDocumentId.parse("primary:.rift-stage-a/private.txt")==null)
     check(SafDocumentId.parse("primary:Documents/.RIFT-import-a/secret")==null)
     check(root.child("Android")?.child("data")==null)
-    println("SAF path, volume, restricted-directory and descendant policy: 31 assertions passed")
+    val a="a".repeat(64);val b="b".repeat(64)
+    val bound=file.withIdentity(a)
+    check(SafDocumentId.parse(bound.value)==bound)
+    check(bound.matchesIdentity(a)&&!bound.matchesIdentity(b))
+    check(!file.matchesIdentity(a)) // legacy non-root grants are retired
+    check(root.matchesIdentity(a))
+    check(dir.withIdentity(a).child("note")?.identity==null)
+    check(bound.isDescendantOf(dir.withIdentity(b)))
+    check(SafDocumentId.parse("primary@invalid:Download")==null)
+    println("SAF path, identity, volume, restricted-directory and descendant policy: 38 assertions passed")
 }

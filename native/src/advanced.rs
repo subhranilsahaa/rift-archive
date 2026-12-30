@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-pub(super) fn sorted(rows:Vec<Value>,v:&Value)->Value {
+pub(super) fn sorted(rows:Vec<Value>,v:&Value,elevated:bool)->Result<Value> {
     // Precompute normalized sort keys once per entry, not per comparison.
     let mut rows:Vec<_>=rows.into_iter().map(|row|{
         let key=row["name"].as_str().unwrap_or("").to_lowercase();
@@ -15,7 +15,7 @@ pub(super) fn sorted(rows:Vec<Value>,v:&Value)->Value {
     rows.sort_unstable_by(|a,b|b.0.cmp(&a.0)
         .then_with(||match order{"size"=>b.2.cmp(&a.2),"date"=>b.3.cmp(&a.3),_=>std::cmp::Ordering::Equal})
         .then_with(||a.1.cmp(&b.1)).then_with(||a.4["path"].as_str().cmp(&b.4["path"].as_str())));
-    page(rows.into_iter().map(|r|r.4).collect(),v)
+    listing::virtual_rows(rows.into_iter().map(|r|r.4).collect(),v,elevated)
 }
 pub(super) fn member_selection(v:&Value)->Result<Vec<PathBuf>>{
     let Some(a)=v.get("members") else{return Ok(Vec::new())};
@@ -44,12 +44,16 @@ pub(super) fn browse(v:&Value,elevated:bool)->Result<Value>{
         if let Some(existing)=rows.get(&virtual_path){if existing["directory"]!=directory{return Err(invalid("Conflicting archive paths"));}}
         rows.insert(virtual_path,row);
     }
-    Ok(sorted(rows.into_values().collect(),v))
+    sorted(rows.into_values().collect(),v,elevated)
 }
 pub(super) fn search_tree(v:&Value,elevated:bool)->Result<Value>{
     if v["indexed"].as_bool().unwrap_or(false){
         let cancel=std::sync::atomic::AtomicBool::new(false);
         let search_index::SearchResult{rows,truncated,indexing,scanned}=search_index::query(v,elevated,&cancel)?;
+        if !indexing&&v["snapshot_id"].as_str().is_some(){
+            if matches!(optional(v,"sort"),""|"name"){return listing::indexed(rows,v,elevated,truncated);}
+            return listing::files(rows.iter().filter_map(|r|r.hydrate()).collect(),v,false,elevated,truncated);
+        }
         let mut result=if matches!(optional(v,"sort"),""|"name"){
             let total=rows.len();let offset=v["offset"].as_u64().unwrap_or(0).min(total as u64) as usize;
             let (page,next)=search_index::materialize_page(&rows,offset,PAGE,&cancel)?;
@@ -59,15 +63,18 @@ pub(super) fn search_tree(v:&Value,elevated:bool)->Result<Value>{
     }
 
     let base=required_path(v,"path",elevated)?;
+    let mut bases=vec![base];
+    if optional(v,"category")=="recent"{if let Some(roots)=v["roots"].as_array(){if roots.len()>16{return Err(invalid("Too many storage volumes"));}for root in roots{let p=checked(Path::new(root.as_str().ok_or_else(||invalid("Invalid storage root"))?),elevated)?;if !bases.contains(&p){bases.push(p);}}}}
     let query=optional(v,"query").to_lowercase();
     let cat=optional(v,"category");
     let hidden=v["hidden"].as_bool().unwrap_or(false);
-    let mut stack=vec![(base,0usize)];
+    let mut stack=bases.into_iter().map(|base|(base,0usize)).collect::<Vec<_>>();
     let mut rows=Vec::new();let mut visited=0;let mut truncated=false;
     'scan: while let Some((dir,depth))=stack.pop(){
         if depth>=100{truncated=true;continue;}
         let Ok(entries)=fs::read_dir(dir) else{continue};
         for e in entries.flatten(){
+            if listing::cancelled(v,elevated){return Err(invalid("Listing cancelled"));}
             visited+=1;if visited>MAX_ENTRIES{truncated=true;break 'scan;}
             let p=e.path();let name=e.file_name().to_string_lossy().into_owned();
             if !hidden&&name.starts_with('.') {continue;}
@@ -87,7 +94,7 @@ pub(super) fn search_tree(v:&Value,elevated:bool)->Result<Value>{
             if matches&&name.to_lowercase().contains(&query){let row=FileRow::from_metadata(p,name,&m);rows.push(if cat=="recent"{let mut row=row.with_added(&m);if let Some(added)=row.path.to_str().and_then(|p|v["added_dates"].get(p)).and_then(Value::as_u64){row.added=row.added.max(added);}row}else{row});}
         }
     }
-    let mut recent=v.clone();if cat=="recent"{recent["sort"]=json!("recent");}let mut result=file_page(rows,&recent);result["truncated"]=json!(truncated);Ok(result)
+    let mut recent=v.clone();if cat=="recent"&&optional(v,"sort").is_empty(){recent["sort"]=json!("recent");}listing::files(rows,&recent,false,elevated,truncated)
 }
 fn backup(p:&Path)->Result<PathBuf>{
     // Original remains untouched until a complete replacement and backup exist.

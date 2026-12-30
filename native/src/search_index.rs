@@ -9,7 +9,7 @@ use std::time::{Duration,Instant};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 const LIMIT:usize=150_000;
-const TTL:Duration=Duration::from_secs(120);
+const TTL:Duration=Duration::from_secs(20);
 const POSTING_BUDGET:usize=5_000_000;
 fn gram(w:&[u8])->u32{((w[0] as u32)<<16)|((w[1] as u32)<<8)|w[2] as u32}
 // Trigrams are bounded, fixed-width integer keys, not arbitrary user strings.

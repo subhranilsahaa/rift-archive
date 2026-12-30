@@ -183,14 +183,14 @@ internal class RiftActionSheetLayout(
     private fun settle(){
         if(closing)return
         animate().cancel()
-        if(motion.gestureLevel(this)==MotionLevel.OFF||!isAttachedToWindow){translationY=0f;alpha=1f}
+        if(motion.gestureLevel(this)!=MotionLevel.FULL||!isAttachedToWindow){translationY=0f;alpha=1f}
         else animate().translationY(0f).alpha(1f).setDuration(150L)
             .setInterpolator(DecelerateInterpolator()).start()
     }
     private fun commit(){
         if(closing)return
         closing=true;clearTouch();animate().cancel()
-        if(motion.gestureLevel(this)==MotionLevel.OFF||!isAttachedToWindow){dismissSheet();return}
+        if(motion.gestureLevel(this)!=MotionLevel.FULL||!isAttachedToWindow){dismissSheet();return}
         animate().translationY(height.toFloat()+24f*density).setDuration(160L)
             .setInterpolator(DecelerateInterpolator()).withEndAction{dismissSheet()}.start()
     }

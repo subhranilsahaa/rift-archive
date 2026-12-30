@@ -486,3 +486,32 @@ fn batch_failure_reports_committed_and_failed_paths(){
     assert_eq!(outcome["failures"][0]["path"],json!(second));
     assert_eq!(fs::read(dst.join("first")).unwrap(),b"success");assert!(!dst.join("second").exists());
 }
+
+#[test]
+fn listing_generation_has_stable_pages_and_is_cancellable(){
+    let root=tempfile::tempdir().unwrap();let p=root.path();
+    for i in 0..400{fs::write(p.join(format!("doc-{i:04}.txt")),b"x").unwrap();}
+    let first=call(json!({"op":"list","path":p,"sort":"name","snapshot_id":"list-test-immutable"}));
+    assert_eq!(first["total"],400);assert_eq!(first["next_offset"],180);
+    fs::write(p.join("AAA-new.txt"),b"new").unwrap();
+    let next=call(json!({"op":"snapshot_page","snapshot_id":"list-test-immutable","offset":180}));
+    assert_eq!(next["total"],400);assert_eq!(next["items"][0]["name"],"doc-0180.txt");
+    assert_eq!(first["items"][179]["name"],"doc-0179.txt");
+    let denied:Value=serde_json::from_str(&dispatch(&json!({"op":"snapshot_page","snapshot_id":"list-test-immutable","offset":180}).to_string(),true)).unwrap();
+    assert_eq!(denied["ok"],false);
+    call(json!({"op":"snapshot_cancel","snapshot_id":"list-test-immutable"}));
+    fails(json!({"op":"snapshot_page","snapshot_id":"list-test-immutable","offset":180}));
+    fails(json!({"op":"list","path":p,"snapshot_id":"list-test-immutable"}));
+    let fresh=call(json!({"op":"list","path":p,"snapshot_id":"list-test-fresh"}));
+    assert_eq!(fresh["total"],401);assert_eq!(fresh["items"][0]["name"],"AAA-new.txt");
+}
+#[test]
+fn recent_snapshot_and_archive_virtual_pages_are_stable(){
+    let root=tempfile::tempdir().unwrap();let p=root.path();let dir=p.join("files");fs::create_dir(&dir).unwrap();
+    for i in 0..190{fs::write(dir.join(format!("member-{i:04}.txt")),b"a").unwrap();}
+    let recents=call(json!({"op":"search_tree","path":dir,"category":"recent","sort":"name","snapshot_id":"recent-test"}));
+    assert_eq!(recents["total"],190);assert_eq!(call(json!({"op":"snapshot_page","snapshot_id":"recent-test","offset":180}))["items"].as_array().unwrap().len(),10);
+    call(json!({"op":"archive_create","path":p,"name":"archive.zip","paths":[dir]}));
+    let first=call(json!({"op":"archive_browse","path":p.join("archive.zip"),"prefix":"files","snapshot_id":"archive-test"}));
+    assert_eq!(first["total"],190);assert_eq!(call(json!({"op":"snapshot_page","snapshot_id":"archive-test","offset":180}))["items"].as_array().unwrap().len(),10);
+}

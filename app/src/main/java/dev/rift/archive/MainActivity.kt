@@ -66,6 +66,11 @@ class MainActivity : Activity() {
     private var searchAll=true
     private var searchOffset=0
     private var listingOffset=0
+    private var listingToken:String?=null
+    private var listingPrivileged=false
+    private var folderObserver:android.os.FileObserver?=null
+    private var folderChanged=false
+    private val folderRefresh=Runnable{if(!isDestroyed&&!isFinishing){invalidateLocalIndex();folderChanged=true;if(!busy&&!searchBusy&&selected.isEmpty()&&::list.isInitialized&&list.firstVisiblePosition==0&&archive==null&&query.isBlank()&&category.isBlank())load() else renderList(false)}}
     private var searchIndexing=false
     private var searchScanned=0
     private val searchHandler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -191,22 +196,32 @@ class MainActivity : Activity() {
         } }
         shizuku.register()
         load();warmSearch()
+        if(savedInstanceState==null)body.post{if(!isFinishing&&!isDestroyed)offerRecovery()}
+    }
+    private fun offerRecovery(){
+        if(preferences.contains("import_recovery"))toast("Interrupted import retained · use Import to recover")
+        val operations=OperationJournal.recovery(this)
+        if(operations.isNotEmpty())AlertDialog.Builder(this).setTitle("Previous file operation").setMessage(operations.joinToString("\n")+"\n\nCheck the output before retrying. Rift will not automatically repeat a file operation.").setPositiveButton("Close",null).show()
+        val draft=OperationJournal.readDraft(this)?:return
+        if(!isGranted()&&!draft.path.startsWith(filesDir.absolutePath+"/")){OperationJournal.clearDraft(this);return}
+        AlertDialog.Builder(this).setTitle("Recover unsaved text?").setMessage(File(draft.path).name).setPositiveButton("Recover"){_,_->showTextEditor(Item(File(draft.path).name,draft.path,false,false,0,0),false,draft.text,draft.digest)}.setNegativeButton("Discard"){_,_->OperationJournal.clearDraft(this)}.show()
     }
     override fun onResume() {
         super.onResume()
         RiftDocumentsProvider.permissionChanged(this,isGranted())
         requestMaxRefresh()
         if(!::shizuku.isInitialized)return
+        PackageInstalls.resume(this)
         if(!elevated && isGranted() && root==filesDir.canonicalPath) {root=sharedRoot();current=root;load()}
         updateHeader()
-        if(pausedAt>0&&!busy&&!elevated){
+        if(pausedAt>0&&!busy){
             val elapsed=android.os.SystemClock.elapsedRealtime()-pausedAt
-            if(elapsed>30_000){runCatching{NativeCore.execute(request("index_invalidate").toString(),false)};if(query.isNotBlank())load()}
+            if(elapsed>1500){RecentDates.invalidate();invalidateLocalIndex();if(elevated)warmWorker.submit{runCatching{execute(request("index_invalidate"),true)}};if(query.isNotBlank())load() else if(category.isBlank()&&archive==null&&selected.isEmpty()&&list.firstVisiblePosition==0)load()}
             if(elapsed>1500&&category=="recent"&&query.isBlank())load(preserveRecent=true)
         }
         warmSearch()
     }
-    override fun onPause(){pausedAt=android.os.SystemClock.elapsedRealtime();super.onPause()}
+    override fun onPause(){pausedAt=android.os.SystemClock.elapsedRealtime();PackageInstalls.detach(this);super.onPause()}
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==20)RiftDocumentsProvider.permissionChanged(this,isGranted())
@@ -220,6 +235,7 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         activityBack?.close();activityBack=null
+        folderObserver?.stopWatching();folderObserver=null;searchHandler.removeCallbacks(folderRefresh);cancelListing();PackageInstalls.detach(this)
         if(::shizuku.isInitialized)shizuku.close()
         cancelRecent();recentWorker.shutdownNow()
         searchHandler.removeCallbacksAndMessages(null);cancelSearch();searchWorker.shutdownNow();warmWorker.shutdownNow();if(::thumbnailer.isInitialized)thumbnailer.close()
@@ -429,9 +445,13 @@ class MainActivity : Activity() {
             .setView(ProgressBar(this).apply {isIndeterminate=true;setPadding(dp(24),dp(20),dp(24),dp(20))})
             .setCancelable(false).create().also{it.show()} else null
         worker.execute {
-            val result=runCatching(job)
+            val ticket=if(blocking)OperationJournal.begin(applicationContext,label) else null
+            val result=if(blocking&&ticket==null)Result.failure<T>(java.io.IOException("Cannot record operation safely")) else runCatching(job)
+            OperationJournal.finish(applicationContext,ticket,result.isSuccess&&((result.getOrNull() as? JSONObject)?.optJSONArray("failures")?.length()?:0)==0)
+            if(blocking&&label in setOf("Deleting","Moving","Copying","Creating archive","Extracting","Saving text","Rebuilding archive","Importing files","Recovering import","Joining parts","Creating folder","Renaming"))RiftDocumentsProvider.storageChanged(applicationContext)
             runOnUiThread {
                 if(isDestroyed || isFinishing)return@runOnUiThread
+                OperationJournal.delivered(applicationContext,ticket)
                 busy=false;progress.visibility=View.GONE;dialog?.dismiss()
                 result.fold(onSuccess=success,onFailure={val message=it.message?:"Operation failed";if(fail!=null)fail(message) else showError(message)})
                 renderActions()
@@ -443,9 +463,10 @@ class MainActivity : Activity() {
         searchHandler.removeCallbacks(searchDebounce);searchHandler.removeCallbacks(searchPoll)
         val old=searchSerial.getAndIncrement();searchJob?.cancel(true);searchJob=null;searchBusy=false;searchIndexing=false;searchScanned=0
         runCatching{NativeCore.execute(request("picker_cancel","session" to searchSession,"generation" to old).toString(),false)}
+        if(elevated&&::shizuku.isInitialized&&!warmWorker.isShutdown)warmWorker.submit{runCatching{execute(request("snapshot_cancel","snapshot_id" to "$searchSession-$old"),true)}}
     }
     private fun warmSearch(){
-        if(!::shizuku.isInitialized||(!isGranted()&&!elevated)||isFinishing||isDestroyed)return
+        if(!::shizuku.isInitialized||(!isGranted()&&!elevated)||isFinishing||isDestroyed||category=="recent"||busy)return
         val privilege=elevated;val base=root
         warmWorker.submit{runCatching{execute(request("index_warm","root" to base,"index_roots" to JSONArray(storageVolumes()),"progressive" to true),privilege)}}
     }
@@ -461,7 +482,8 @@ class MainActivity : Activity() {
                 if(searchSerial.get()!=gen)return@submit
                 val volumes=if(access)storageVolumes()else listOf(base)
                 val req=when{
-            mode->request("search_tree","root" to base,"path" to location,"index_roots" to JSONArray(volumes),"indexed" to true,"progressive" to true,"scope_all" to scope,"query" to term,"hidden" to showHidden,"sort" to order,"offset" to if(more)offset else 0)
+            mode&&more->request("snapshot_page","snapshot_id" to "$searchSession-$gen","offset" to offset)
+            mode->request("search_tree","snapshot_id" to "$searchSession-$gen","root" to base,"path" to location,"index_roots" to JSONArray(volumes),"indexed" to true,"progressive" to true,"scope_all" to scope,"query" to term,"hidden" to showHidden,"sort" to order,"offset" to if(more)offset else 0)
             more->request("picker_page","session" to searchSession,"generation" to gen,"offset" to offset)
             else->request("picker_begin","root" to base,"path" to location,"session" to searchSession,"generation" to gen,"index_roots" to JSONArray(volumes),"indexed" to true,"progressive" to true,"scope_all" to scope,"recursive" to true,"include_dirs" to true,"query" to term,"hidden" to showHidden,"sort" to order,"descending" to (order!="name"),"mime_types" to JSONArray(listOf("*/*")))
                 }
@@ -487,7 +509,7 @@ class MainActivity : Activity() {
                     pendingSearchResults=false
                     val changed=replacing||!partial||nextTotal!=total||wasIndexing!=searchIndexing||found!=items
                     if(!more){items.clear();searchOffset=0}
-                    items.addAll(found);searchOffset=result.optInt("next_offset",searchOffset+array.length());total=if(!searchIndexing&&searchOffset>=nextTotal)items.size else nextTotal;truncated=result.optBoolean("truncated");searchBusy=false;searchJob=null;error=""
+                    val seen=items.mapTo(HashSet()){it.path};items.addAll(found.filter{seen.add(it.path)});searchOffset=result.optInt("next_offset",searchOffset+array.length());total=if(!searchIndexing&&searchOffset>=nextTotal)items.size else nextTotal;truncated=result.optBoolean("truncated");searchBusy=false;searchJob=null;error=""
                     if(changed){renderList();if(!more&&(!partial||replacing))list.setSelection(0) else if(partial&&anchor!=null){val pos=items.indexOfFirst{it.path==anchor};if(pos>=0){if(list is ListView)(list as ListView).setSelectionFromTop(pos,top) else list.setSelection(pos)}}}
                     if(searchIndexing){if(items.isEmpty())emptyView.text="Scanning storage…\n$searchScanned entries checked";searchHandler.postDelayed(searchPoll,SearchTiming.poll(items.isEmpty(),searchScanned,searchConstrained()))}
                 }
@@ -501,30 +523,51 @@ class MainActivity : Activity() {
         }
         return result.map{runCatching{File(it).canonicalPath}.getOrDefault(it)}.distinct()
     }
+    private fun cancelListing(){
+        val token=listingToken?:return;val privilege=listingPrivileged;listingToken=null
+        if(!warmWorker.isShutdown)warmWorker.submit{runCatching{execute(request("snapshot_cancel","snapshot_id" to token),privilege)}}
+    }
+    @Suppress("DEPRECATION")
+    private fun observeFolder(){
+        folderObserver?.stopWatching();folderObserver=null
+        if(elevated||archive!=null||query.isNotBlank()||recursive||category.isNotBlank())return
+        val location=current
+        val mask=android.os.FileObserver.CREATE or android.os.FileObserver.DELETE or android.os.FileObserver.MOVED_FROM or android.os.FileObserver.MOVED_TO or android.os.FileObserver.CLOSE_WRITE or android.os.FileObserver.ATTRIB
+        folderObserver=object:android.os.FileObserver(location,mask){
+            override fun onEvent(event:Int,path:String?){
+                if(path?.startsWith(".rift-")==true)return
+                searchHandler.post{if(!isFinishing&&!isDestroyed&&current==location){searchHandler.removeCallbacks(folderRefresh);searchHandler.postDelayed(folderRefresh,450)}}
+            }
+        }.also{runCatching{it.startWatching()}}
+    }
     private fun load(more:Boolean=false,preserveRecent:Boolean=false){
-        if(archive==null&&query.isNotBlank()){cancelRecent();searchFiles(more);return}
+        if(archive==null&&query.isNotBlank()){cancelListing();folderObserver?.stopWatching();folderObserver=null;cancelRecent();searchFiles(more);return}
         if(searchBusy||searchIndexing||searchJob!=null)cancelSearch()
         pendingSearchResults=false
-        if(busy){pendingRefresh=true;return}
+        if(busy){if(!more)cancelListing();pendingRefresh=true;return}
         val a=archive;val requestedPath=current;val requestedMode=elevated;val prefix=a?.prefix;val requestedCategory=category;val requestedQuery=query
         val place=MotionPlace("$requestedMode|$requestedCategory|$recursive|$requestedPath|${a?.working}|$prefix",if(a==null)requestedPath else a.working+"/"+prefix.orEmpty())
-        if(a==null&&category=="recent"&&!elevated){loadRecent(more,place,preserveRecent);return}
+        if(a==null&&category=="recent"&&!elevated){cancelListing();folderObserver?.stopWatching();folderObserver=null;loadRecent(more,place,preserveRecent);return}
         cancelRecent()
-        if(!more){motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error="";renderList()}
+        if(!more){cancelListing();listingToken=UUID.randomUUID().toString();listingPrivileged=a==null&&requestedMode;folderChanged=false;observeFolder();motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error="";renderList()}
         updateHeader()
         val requestedOffset=if(more)listingOffset else 0
+        val token=listingToken?:return
         val req=when{
+            more->request("snapshot_page","snapshot_id" to token,"offset" to requestedOffset)
             a!=null->request("archive_browse","path" to a.working,"prefix" to a.prefix,"password" to a.password,"query" to query,"sort" to sort,"offset" to if(more)listingOffset else 0)
             else->request(if(recursive||category.isNotEmpty())"search_tree" else "list","path" to current,"category" to category,"query" to query,"hidden" to hidden,"sort" to sort,"offset" to if(more)listingOffset else 0)
         }
+        if(!more)req.put("snapshot_id",token)
         task("Loading files",false,{
+            if(!more&&a==null&&requestedCategory=="recent"&&requestedMode){req.put("roots",JSONArray(storageVolumes())).put("sort",sort)}
             val d=execute(req,if(a!=null)false else requestedMode)
             val array=d.getJSONArray("items")
             val rows=List(array.length()){Item.from(array.getJSONObject(it))}
             ListingResult(rows,d.optInt("next_offset",requestedOffset+rows.size),d.getInt("total"),d.optBoolean("truncated"))
         },{d->
             if(current!=requestedPath||elevated!=requestedMode||archive!==a||a?.prefix!=prefix||category!=requestedCategory||query!=requestedQuery){if(query.isBlank()||archive!=null)load();return@task}
-            items.addAll(d.rows)
+            val seen=items.mapTo(HashSet()){it.path};items.addAll(d.rows.filter{seen.add(it.path)})
             val previousOffset=listingOffset;listingOffset=d.nextOffset;val reported=d.total;total=if(listingOffset>=reported||(d.rows.isEmpty()&&listingOffset<=previousOffset))items.size else reported;truncated=d.truncated;error="";renderList()
             if(d.rows.isEmpty()&&listingOffset>previousOffset&&listingOffset<total)list.post{if(!busy&&current==requestedPath&&query==requestedQuery&&archive===a)load(true)}
             if(!more){
@@ -534,7 +577,7 @@ class MainActivity : Activity() {
                     if(previous!=null&&previous.key!=place.key)motion.folder(if(items.isEmpty())emptyView else list,MotionPolicy.direction(previous.path,place.path))
                 }
             }
-        },{message->error=message;renderList()})
+        },{message->if(more){total=items.size;folderChanged=true;toast(message)}else error=message;renderList()})
     }
     private fun cancelRecent(){
         recentGeneration++;recentSignal?.cancel();recentSignal=null;recentJob?.cancel(true);recentJob=null
@@ -552,19 +595,22 @@ class MainActivity : Activity() {
         if(!retaining){motion.reset(list);motion.reset(emptyView);items.clear();selected.clear();total=0;listingOffset=0;truncated=false;error="";list.setSelection(0)}
         recentRefreshing=true;updateHeader();renderList()
         val generation=recentGeneration;val cancellation=android.os.CancellationSignal();recentSignal=cancellation
-        val showHidden=hidden
+        val showHidden=hidden;val recentOrder=sort
+        val requestedCount=maxOf(RecentListing.PAGE_SIZE,items.size)
         recentJob=recentWorker.submit{
             try{
-                RecentPipeline.load(this,storageVolumes(),showHidden,cancellation){snapshot,complete->
+                RecentPipeline.load(this,storageVolumes(),showHidden,cancellation){raw,complete->
+                    val snapshot=raw.sorted(recentOrder,recentOrder!="name")
+                    val prepared=snapshot.prefix(requestedCount).map{Item(it.name,it.path,false,false,it.size,it.modified)}
                     runOnUiThread{
                         if(generation!=recentGeneration||isDestroyed||isFinishing||category!="recent"||elevated||archive!=null||query.isNotBlank())return@runOnUiThread
                         if(busy){pendingRefresh=true;return@runOnUiThread}
                         if(retaining&&!complete)return@runOnUiThread
-                        val pos=list.firstVisiblePosition;val anchor=if(pos>0)items.getOrNull(pos)?.path else null;val top=list.getChildAt(0)?.top?:0
+                        val pos=list.firstVisiblePosition;val anchor=items.getOrNull(pos)?.path;val top=list.getChildAt(0)?.top?:0
                         val count=maxOf(RecentListing.PAGE_SIZE,items.size,anchor?.let{snapshot.indexOf(it)+1}?:0,selected.maxOfOrNull{snapshot.indexOf(it)+1}?:0)
-                        val page=snapshot.prefix(count)
+                        val page=if(count==requestedCount)prepared else prepared+snapshot.prefix(count).drop(prepared.size).map{Item(it.name,it.path,false,false,it.size,it.modified)}
                         recentSnapshot=snapshot;recentRefreshing=!complete
-                        items.clear();items.addAll(page.map{Item(it.name,it.path,false,false,it.size,it.modified)})
+                        items.clear();items.addAll(page)
                         selected.retainAll(items.map{it.path}.toSet())
                         listingOffset=page.size;total=snapshot.total;truncated=snapshot.page(0).truncated;error=""
                         renderList()
@@ -585,7 +631,7 @@ class MainActivity : Activity() {
         if(list.alpha!=desiredAlpha)list.alpha=desiredAlpha
         if(list.isEnabled==pendingSearchResults)list.isEnabled=!pendingSearchResults
         if(rebind)(list.adapter as BaseAdapter).notifyDataSetChanged()
-        countText.text=if(pendingSearchResults||searchBusy&&items.isEmpty())"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else if(recentRefreshing)if(total==0)"Loading recents…" else "$total · updating" else if(searchIndexing)"$total · indexing" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}"
+        countText.text=if(pendingSearchResults||searchBusy&&items.isEmpty())"Searching…" else if(selected.isNotEmpty())"${selected.size} selected" else if(recentRefreshing)if(total==0)"Loading recents…" else "$total · updating" else if(searchIndexing)"$total · indexing" else "$total item${if(total==1)"" else "s"}${if(truncated)" · scan limit reached" else ""}${if(folderChanged)" · folder changed, refresh" else ""}"
         emptyView.text=if(error.isNotBlank())"Unable to open\n$error" else if(recentRefreshing)"Finding recent files…" else if(searchIndexing)"Scanning storage…\n${searchScanned} entries checked" else if(query.isNotBlank())"No matching files" else "This folder is empty"
         emptyView.visibility=if(items.isEmpty()&&!busy&&!searchBusy)View.VISIBLE else View.GONE
         progress.visibility=if(busy||searchBusy||pendingSearchResults||recentRefreshing&&items.isEmpty())View.VISIBLE else View.GONE
@@ -632,7 +678,7 @@ class MainActivity : Activity() {
     }
     private fun go(path:String) {
         if(busy){toast("Wait for the current operation");return}
-        closeArchive(false);category="";recursive=false;selected.clear(); current=path
+        closeArchive(false);if(category=="recent"&&sort=="recent")sort="name";category="";recursive=false;selected.clear(); current=path
         if(query.isNotEmpty()){query="";search.setText("")}
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(search.windowToken,0)
         search.clearFocus();load()
@@ -701,7 +747,7 @@ class MainActivity : Activity() {
         }
         val primary=sharedRoot()
         val normal=category.isEmpty()&&query.isBlank()&&archive==null
-        entry("recent","Recent files",category=="recent"&&query.isBlank()){if(isGranted()||elevated){closeArchive(false);root=primary;current=root;category="recent";recursive=true;resetSearch();load()}else storagePermission()}
+        entry("recent","Recent files",category=="recent"&&query.isBlank()){if(isGranted()||elevated){closeArchive(false);root=primary;current=root;category="recent";recursive=true;sort="recent";resetSearch();load()}else storagePermission()}
         entry("storage","Internal storage",normal&&current==primary){if(isGranted()||elevated){root=primary;go(root)}else storagePermission()}
         entry("download","Downloads",normal&&current=="$primary/Download"){if(isGranted()||elevated){root=primary;go("$root/Download")}else storagePermission()}
         entry("bookmark","Saved locations"){bookmarks()}
@@ -755,9 +801,9 @@ class MainActivity : Activity() {
         }}.show()
     }
     private fun sortDialog(){
-        val choices=arrayOf("Name (A–Z)","Size (largest first)","Modified (newest first)")
-        val values=arrayOf("name","size","date")
-        AlertDialog.Builder(this).setTitle("Sort by").setSingleChoiceItems(choices,values.indexOf(sort)){d,i->sort=values[i];preferences.edit().putString("sort",sort).apply();d.dismiss();load()}.setNegativeButton("Cancel",null).show()
+        val choices=if(category=="recent")arrayOf("Recently added","Name (A–Z)","Size (largest first)","Modified (newest first)") else arrayOf("Name (A–Z)","Size (largest first)","Modified (newest first)")
+        val values=if(category=="recent")arrayOf("recent","name","size","date") else arrayOf("name","size","date")
+        AlertDialog.Builder(this).setTitle("Sort by").setSingleChoiceItems(choices,values.indexOf(sort)){d,i->sort=values[i];if(category!="recent")preferences.edit().putString("sort",sort).apply();d.dismiss();load()}.setNegativeButton("Cancel",null).show()
     }
     private fun selectedItems()=items.filter{it.path in selected}
     private fun selectAllLoaded(){
@@ -781,7 +827,7 @@ class MainActivity : Activity() {
             background=GradientDrawable().apply{setColor(surface);cornerRadii=floatArrayOf(dp(24).toFloat(),dp(24).toFloat(),dp(24).toFloat(),dp(24).toFloat(),0f,0f,0f,0f)}
             setPadding(dp(16),dp(10),dp(16),dp(12))
         }
-        panel.addView(View(this).apply{background=shape(muted,3)},LinearLayout.LayoutParams(dp(32),dp(4)).apply{gravity=Gravity.CENTER_HORIZONTAL;bottomMargin=dp(14)})
+        if(swipeDismiss)panel.addView(View(this).apply{background=shape(muted,3)},LinearLayout.LayoutParams(dp(32),dp(4)).apply{gravity=Gravity.CENTER_HORIZONTAL;bottomMargin=dp(14)})
         val header=row()
         if(headerItem!=null)header.addView(FileGlyph(headerItem,false),LinearLayout.LayoutParams(dp(42),dp(42)).apply{marginEnd=dp(12)})
         header.addView(column().apply{
@@ -874,7 +920,7 @@ class MainActivity : Activity() {
         val primary=listOf(SheetAction("Compress","archive"){compress(s)},SheetAction("Copy","copy"){copyItems(s,false)},SheetAction("Cut","cut"){copyItems(s,true)})
         val common=mutableListOf(SheetAction("Select all loaded","select"){selectAllLoaded()},SheetAction("Clear selection","×"){selected.clear();renderList()})
         if(s.size==1&& !s.first().directory&&isInstallable(s.first().name))common.add(0,SheetAction("Install","download"){installItems(s)})
-        else if(s.size>1&&s.size<=ApkBundle.MAX_APKS&&s.all{!it.directory&&!it.link&&extension(it.name)=="apk"})common.add(0,SheetAction("Install as split package","download"){installItems(s)})
+        else if(s.size>1&&s.size<=PickerContract.MAX_SELECTION&&s.all{!it.directory&&!it.link&&extension(it.name)=="apk"})common.add(0,SheetAction("Install as split package","download"){installItems(s)})
         if(s.size==1){
             val item=s.first()
             if(!item.directory&&isArchive(item.name))common.add(0,SheetAction("Extract","download"){extractDialog(item,"")})
@@ -1253,12 +1299,20 @@ class MainActivity : Activity() {
             val original=if(privileged)android.os.ParcelFileDescriptor.AutoCloseInputStream(shizuku.openFile(item.path)).use{TextTransport.read(it)}
             else execute(request("read_text","path" to item.path),false).getString("text")
             original to TextTransport.sha256(original)
-        },{(original,digest)->
-            val field=EditText(this).apply{setText(original);gravity=Gravity.TOP;inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE;minLines=12;setTypeface(Typeface.MONOSPACE);textSize=13f;isSaveEnabled=false}
+        },{(original,digest)->showTextEditor(item,privileged,original,digest)})
+    }
+    private fun showTextEditor(item:Item,privileged:Boolean,initial:String,digest:String){
+            val field=EditText(this).apply{setText(initial);gravity=Gravity.TOP;inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE;minLines=12;setTypeface(Typeface.MONOSPACE);textSize=13f;isSaveEnabled=false}
             val scroller=ScrollView(this).apply{addView(field)}
-            val dialog=AlertDialog.Builder(this).setTitle(item.name).setView(scroller).setPositiveButton("Save backup & replace",null).setNegativeButton("Cancel",null).create()
-            dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                val edited=field.text.toString()
+            val dialog=AlertDialog.Builder(this).setTitle(item.name).setView(scroller).setPositiveButton("Save backup & replace",null).setNegativeButton("Discard",null).create()
+            val checkpoint=Runnable{if(!privileged){val d=OperationJournal.Draft(item.path,digest,field.text.toString());worker.execute{OperationJournal.saveDraft(applicationContext,d)}}}
+            if(!privileged){field.addTextChangedListener(object:TextWatcher{
+                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){searchHandler.removeCallbacks(checkpoint);searchHandler.postDelayed(checkpoint,350)}
+                override fun afterTextChanged(s:Editable?){}
+            });dialog.setOnCancelListener{searchHandler.removeCallbacks(checkpoint);checkpoint.run()}}
+            dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{searchHandler.removeCallbacks(checkpoint);if(!privileged)worker.execute{OperationJournal.clearDraft(applicationContext)};dialog.dismiss()};dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                val edited=field.text.toString();searchHandler.removeCallbacks(checkpoint);if(!privileged)checkpoint.run()
                 val bytes=runCatching{TextTransport.bytes(edited)}.getOrElse{field.error=it.message?:"Invalid UTF-8";return@setOnClickListener}
                 val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE);save.isEnabled=false;field.isEnabled=false;dialog.setCancelable(false);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=false
                 task("Saving text",true,{
@@ -1272,10 +1326,9 @@ class MainActivity : Activity() {
                             }
                         }finally{stage.deleteRecursively();invalidateLocalIndex()}
                     }else execute(request("write_text","path" to item.path,"original_sha256" to digest,"text" to edited),false)
-                },{dialog.dismiss();toast("Saved · backup created");load()},{msg->field.isEnabled=true;save.isEnabled=true;dialog.setCancelable(true);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=true;field.error=msg;showError(msg)})
+                },{if(!privileged)OperationJournal.clearDraft(this);dialog.dismiss();toast("Saved · backup created");load()},{msg->field.isEnabled=true;save.isEnabled=true;dialog.setCancelable(true);dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=true;field.error=msg;showError(msg)})
             }}
             dialog.show()
-        })
     }
     private fun passwordPrompt(submit:(String)->Unit){
         val form=column();val (field,hint)=passwordField(form);hint.text="Password is used only for this archive."
@@ -1321,8 +1374,25 @@ class MainActivity : Activity() {
         task("Testing integrity",true,{val working=a?.working?:stageArchive(item,privileged);try{execute(request("archive_test","path" to working,"password" to password),false)}finally{if(a==null&&privileged)File(working).parentFile?.deleteRecursively()}},{AlertDialog.Builder(this).setTitle("Integrity test passed").setMessage("All supported archive members could be decoded.").setPositiveButton("Close",null).show();renderList()},
             {msg->AlertDialog.Builder(this).setTitle("Integrity test failed").setMessage(msg).setPositiveButton("Try password"){_,_->passwordPrompt{testArchive(item,it)}}.setNegativeButton("Close",null).show();renderList()})
     }
+    private fun recoverImport(){
+        val recovery=runCatching{JSONObject(preferences.getString("import_recovery",null)?:return)}.getOrNull()?:return
+        val stage=File(recovery.getString("path")).canonicalFile;val target=recovery.getString("target");val privileged=recovery.optBoolean("privileged")
+        val roots=listOfNotNull(File(cacheDir,"imports").canonicalFile,if(Build.VERSION.SDK_INT>=30)getExternalFilesDir("archive-stage")?.canonicalFile else null)
+        if(roots.none{stage.parentFile==it}||!stage.isDirectory){preferences.edit().remove("import_recovery").apply();showError("Previous import staging is unavailable");return}
+        if(privileged!=elevated){showError("Switch to the original storage access mode before recovering the import.");return}
+        AlertDialog.Builder(this).setTitle("Recover interrupted import").setMessage("Retry remaining staged files into $target. Existing files will never be overwritten.").setPositiveButton("Retry"){_,_->
+            task("Recovering import",true,{
+                val paths=stage.listFiles()?.filter{it.isFile}?.map{it.absolutePath}.orEmpty();if(paths.isEmpty()){stage.delete();preferences.edit().remove("import_recovery").apply();return@task}
+                val result=execute(request("move","path" to target,"paths" to JSONArray(paths)),privileged,true)
+                resultPaths(result,"committed").forEach{path->if(File(path).parentFile==stage)File(path).deleteRecursively()}
+                if((result.optJSONArray("failures")?.length()?:0)>0)throw java.io.IOException(batchMessage(result))
+                stage.deleteRecursively();preferences.edit().remove("import_recovery").apply()
+            },{toast("Import recovered");load()})
+        }.setNegativeButton("Later",null).setNeutralButton("Discard staged files"){_,_->AlertDialog.Builder(this).setTitle("Discard recovered copies?").setMessage("These private copies may be the only accessible copies of files from an interrupted import.").setPositiveButton("Discard"){_,_->stage.deleteRecursively();preferences.edit().remove("import_recovery").apply()}.setNegativeButton("Keep",null).show()}.show()
+    }
     private fun importFiles(){
         if(busy||archive!=null)return
+        if(preferences.contains("import_recovery")){recoverImport();return}
         val target=current
         if(elevated&&!isGranted()){showError("Grant all-files access to stage imported files safely.");return}
         importPending=target to elevated
@@ -1359,7 +1429,7 @@ class MainActivity : Activity() {
                 if(uris.isEmpty())return
                 val (target,privileged)=pending
                 task("Importing files",true,{
-                    val stage=java.nio.file.Files.createTempDirectory(File(if(privileged)sharedRoot()else target).toPath(),".rift-import-").toFile()
+                    val stage=if(privileged)privateArchiveStage() else File(cacheDir,"imports/"+UUID.randomUUID()).also{if(!it.mkdirs())throw java.io.IOException("Cannot prepare import")}
                     val names=HashSet<String>();val outputs=ArrayList<String>()
                     var completedStage=false
                     try{
@@ -1372,11 +1442,14 @@ class MainActivity : Activity() {
                             outputs.add(out.absolutePath)
                         }
                         completedStage=true
-                        val result=execute(request("move","path" to target,"paths" to JSONArray(outputs)),privileged)
-                        stage.delete();result
+                        if(!preferences.edit().putString("import_recovery",JSONObject().put("path",stage.absolutePath).put("target",target).put("privileged",privileged).toString()).commit())throw java.io.IOException("Could not record recovery path")
+                        val result=execute(request("move","path" to target,"paths" to JSONArray(outputs)),privileged,true)
+                        val committed=resultPaths(result,"committed");committed.forEach{path->if(File(path).parentFile==stage)File(path).deleteRecursively()}
+                        if((result.optJSONArray("failures")?.length()?:0)>0)throw java.io.IOException(batchMessage(result))
+                        stage.deleteRecursively();preferences.edit().remove("import_recovery").apply();result
                     }catch(e:Exception){
-                        if(!completedStage)stage.deleteRecursively()
-                        throw java.io.IOException((e.message?:"Import failed")+if(completedStage)"\nStaging files: "+stage.absolutePath else "")
+                        if(!completedStage)stage.deleteRecursively() else preferences.edit().putString("import_recovery",JSONObject().put("path",stage.absolutePath).put("target",target).put("privileged",privileged).toString()).commit()
+                        throw java.io.IOException((e.message?:"Import failed")+if(completedStage)"\nUncommitted files retained privately. Tap Import again to recover." else "")
                     }
                 },{toast("Imported ${uris.size} file(s)");load()},{msg->showError(msg);load()})
             }
@@ -1387,16 +1460,24 @@ class MainActivity : Activity() {
                 val (item,privileged)=pending
                 task("Saving to provider",true,{
                     val source=if(privileged)shizuku.openFile(item.path)else android.os.ParcelFileDescriptor.adoptFd(NativeCore.openReadFd(execute(request("open","path" to item.path),false).getString("path")))
-                    source.use{input->
-                        val output=contentResolver.openFileDescriptor(uri,"w")?:throw java.io.IOException("Provider rejected output")
+                    val written=source.use{input->
+                        val output=contentResolver.openFileDescriptor(uri,"wt")?:throw java.io.IOException("Provider rejected truncating output")
                         output.use{response(NativeCore.copyFd(input.detachFd(),it.detachFd()))}
                     }
-                },{toast("File saved")},{msg->showError("$msg\nThe provider may have left an incomplete output file.")})
+                    val expectedBytes=written.getLong("bytes");val expectedHash=written.getString("sha256")
+                    val readback=runCatching{contentResolver.openInputStream(uri)}.getOrNull()?:return@task false
+                    val digest=java.security.MessageDigest.getInstance("SHA-256");var total=0L;val buf=ByteArray(128*1024)
+                    readback.use{input->while(true){val n=input.read(buf);if(n<0)break;if(n==0)continue;total+=n;if(total>expectedBytes)throw java.io.IOException("Provider output contains unexpected trailing bytes");digest.update(buf,0,n)}}
+                    val verified=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+                    if(total!=expectedBytes||verified!=expectedHash)throw java.io.IOException("Provider output failed checksum verification")
+                    true
+                },{verified->toast(if(verified)"File saved and verified" else "File written · provider does not allow verification")},{msg->showError("$msg\nThe provider may have left an incomplete output file.")})
             }
         }
     }
     private fun installItems(files:List<Item>){
-        if(busy||files.isEmpty()||files.size>ApkBundle.MAX_APKS||files.any{it.directory||it.link||!isInstallable(it.name)})return
+        if(busy||files.isEmpty()||files.any{it.directory||it.link||!isInstallable(it.name)})return
+        if(files.size>PickerContract.MAX_SELECTION){showError("Select at most ${PickerContract.MAX_SELECTION} APK files");return}
         val bundle=files.size==1&&extension(files.first().name)=="apks"
         if(!bundle&&files.any{extension(it.name)!="apk"}){showError("Select one APKS bundle or APK files from one split package.");return}
         val privileged=elevated
@@ -1456,7 +1537,7 @@ class MainActivity : Activity() {
         dialog.setOnShowListener{
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
                 val chosen=entries.filterIndexed{i,_->checked[i]}
-                val message=ApkBundle.selectionError(chosen)
+                val message=ApkBundle.selectionError(chosen,Build.SUPPORTED_ABIS.toList())
                 if(message!=null){toast(message);return@setOnClickListener}
                 submitted=true;dialog.dismiss()
                 task("Preparing Android installer",true,{PackageInstalls.installBundle(this,bundle,chosen)},{toast("Confirm the installation in Android");renderList()})
